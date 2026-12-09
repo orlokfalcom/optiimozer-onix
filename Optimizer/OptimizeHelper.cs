@@ -582,9 +582,9 @@ namespace Optimizer {
 
         internal static void EnableErrorReporting()
         {
-            Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting", true).DeleteValue("Disabled", false);
-            Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\PCHealth\ErrorReporting", true).DeleteValue("DoReport", false);
-            Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\Windows Error Reporting", true).DeleteValue("Disabled", false);
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting", "Disabled");
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Microsoft\PCHealth\ErrorReporting", "DoReport");
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Microsoft\Windows\Windows Error Reporting", "Disabled");
 
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\wercplsupport", "Start", "3", RegistryValueKind.DWord);
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\WerSvc", "Start", "2", RegistryValueKind.DWord);
@@ -956,7 +956,7 @@ namespace Optimizer {
         internal static void DisableTelemetryTasks()
         {
             // Deny System access to DiagnosisAutoLogger folder
-            Utilities.RunCommand(string.Format("icacls {0} /deny SYSTEM:`(OI`)`(CI`)F", DiagnosisAutoLoggerFolder));
+            Utilities.RunCommand(string.Format("icacls \"{0}\" /deny SYSTEM:(OI)(CI)F", DiagnosisAutoLoggerFolder));
 
             DisableTelemetryRunner();
             Utilities.RunBatchFile(CoreHelper.ScriptsFolder + "DisableTelemetryTasks.bat");
@@ -966,6 +966,10 @@ namespace Optimizer {
         {
             try
             {
+                Utilities.RunCommand(string.Format("icacls \"{0}\" /remove:d SYSTEM", DiagnosisAutoLoggerFolder));
+                Utilities.AllowProcessToRun("CompatTelRunner.exe");
+                Utilities.AllowProcessToRun("DeviceCensus.exe");
+
                 if (!File.Exists(CoreHelper.ScriptsFolder + "EnableTelemetryTasks.bat"))
                 {
                     File.WriteAllText(CoreHelper.ScriptsFolder + "EnableTelemetryTasks.bat", Properties.Resources.EnableTelemetryTasks);
@@ -985,12 +989,12 @@ namespace Optimizer {
             {
                 if (!File.Exists(CoreHelper.ScriptsFolder + "DisableOfficeTelemetryTasks.reg"))
                 {
-                    File.WriteAllText(CoreHelper.ScriptsFolder + "EnableOfficeTelemetryTasks.reg", Properties.Resources.EnableOfficeTelemetry);
+                    File.WriteAllText(CoreHelper.ScriptsFolder + "DisableOfficeTelemetryTasks.reg", Properties.Resources.DisableOfficeTelemetry);
                 }
 
                 if (!File.Exists(CoreHelper.ScriptsFolder + "DisableOfficeTelemetryTasks.bat"))
                 {
-                    File.WriteAllText(CoreHelper.ScriptsFolder + "EnableOfficeTelemetryTasks.bat", Properties.Resources.EnableOfficeTelemetryTasks);
+                    File.WriteAllText(CoreHelper.ScriptsFolder + "DisableOfficeTelemetryTasks.bat", Properties.Resources.DisableOfficeTelemetryTasks);
                 }
             }
             catch (Exception ex)
@@ -1413,8 +1417,8 @@ namespace Optimizer {
 
         internal static void EnableStartMenuAds()
         {
-            Utilities.TryDeleteRegistryValue(false, @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled");
-            Utilities.TryDeleteRegistryValue(false, @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Mobility", "OptedIn");
+            Utilities.TryDeleteRegistryValue(false, @"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", "Enabled");
+            Utilities.TryDeleteRegistryValue(false, @"Software\Microsoft\Windows\CurrentVersion\Mobility", "OptedIn");
 
             Utilities.TryDeleteRegistryValue(false, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-88000326Enabled");
             Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled");
@@ -1718,7 +1722,7 @@ namespace Optimizer {
 
         internal static void EnableVirtualizationBasedSecurity()
         {
-            Utilities.TryDeleteRegistryValue(true, @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity");
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity");
         }
 
         internal static void AlignTaskbarToLeft()
@@ -1803,11 +1807,11 @@ namespace Optimizer {
         internal static void EnableTPMCheck()
         {
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\Setup\MoSetup", "AllowUpgradesWithUnsupportedTPMOrCPU", "0", RegistryValueKind.DWord);
-            Registry.LocalMachine.OpenSubKey(@"SYSTEM\Setup\LabConfig", true).DeleteValue("BypassTPMCheck", false);
-            Registry.LocalMachine.OpenSubKey(@"SYSTEM\Setup\LabConfig", true).DeleteValue("BypassRAMCheck", false);
-            Registry.LocalMachine.OpenSubKey(@"SYSTEM\Setup\LabConfig", true).DeleteValue("BypassSecureBootCheck", false);
-            Registry.LocalMachine.OpenSubKey(@"SYSTEM\Setup\LabConfig", true).DeleteValue("BypassStorageCheck", false);
-            Registry.LocalMachine.OpenSubKey(@"SYSTEM\Setup\LabConfig", true).DeleteValue("BypassCPUCheck", false);
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\Setup\LabConfig", "BypassTPMCheck");
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\Setup\LabConfig", "BypassRAMCheck");
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\Setup\LabConfig", "BypassSecureBootCheck");
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\Setup\LabConfig", "BypassStorageCheck");
+            Utilities.TryDeleteRegistryValue(true, @"SYSTEM\Setup\LabConfig", "BypassCPUCheck");
         }
 
         // DEPRECATED
@@ -1940,16 +1944,13 @@ namespace Optimizer {
 
             if (Environment.Is64BitOperatingSystem)
             {
-                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\14.0\SQM", "OptIn", 0);
-                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\15.0\SQM", "OptIn", 0);
-                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\16.0\SQM", "OptIn", 0);
-            }
-            else
-            {
                 Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\VSCommon\14.0\SQM", "OptIn", 0);
                 Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\VSCommon\15.0\SQM", "OptIn", 0);
                 Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Microsoft\VSCommon\16.0\SQM", "OptIn", 0);
             }
+            Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\14.0\SQM", "OptIn", 0);
+            Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\15.0\SQM", "OptIn", 0);
+            Registry.SetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VSCommon\16.0\SQM", "OptIn", 0);
 
             try
             {
@@ -1970,17 +1971,14 @@ namespace Optimizer {
             Utilities.TryDeleteRegistryValue(true, @"Software\Policies\Microsoft\VisualStudio\SQM", "OptIn");
             Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Microsoft\VisualStudio\Setup", "ConcurrentDownloads");
 
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Microsoft\VSCommon\14.0\SQM", "OptIn");
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Microsoft\VSCommon\15.0\SQM", "OptIn");
+            Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Microsoft\VSCommon\16.0\SQM", "OptIn");
             if (Environment.Is64BitOperatingSystem)
             {
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Microsoft\VSCommon\14.0\SQM", "OptIn");
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Microsoft\VSCommon\15.0\SQM", "OptIn");
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Microsoft\VSCommon\16.0\SQM", "OptIn");
-            }
-            else
-            {
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\14.0\SQM", "OptIn");
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\15.0\SQM", "OptIn");
-                Utilities.TryDeleteRegistryValue(false, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\16.0\SQM", "OptIn");
+                Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\14.0\SQM", "OptIn");
+                Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\15.0\SQM", "OptIn");
+                Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Wow6432Node\Microsoft\VSCommon\16.0\SQM", "OptIn");
             }
 
             try
@@ -2013,8 +2011,8 @@ namespace Optimizer {
             Utilities.RunCommand("schtasks.exe /change /tn NvTmRepOnLogon_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8} /enable");
             Utilities.RunCommand("schtasks.exe /change /tn NvTmRep_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8} /enable");
             Utilities.RunCommand("schtasks.exe /change /tn NvTmMon_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8} /enable");
+            Utilities.RunCommand("sc.exe config NvTelemetryContainer start= auto");
             Utilities.RunCommand("net.exe start NvTelemetryContainer");
-            Utilities.RunCommand("sc.exe config NvTelemetryContainer start= enabled");
             Utilities.RunCommand("sc.exe start NvTelemetryContainer");
         }
 
@@ -2033,6 +2031,7 @@ namespace Optimizer {
 
         internal static void EnableChromeTelemetry()
         {
+            Utilities.AllowProcessToRun("software_reporter_tool.exe");
             Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Google\Chrome", "MetricsReportingEnabled");
             Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Google\Chrome", "ChromeCleanupReportingEnabled");
             Utilities.TryDeleteRegistryValue(true, @"SOFTWARE\Policies\Google\Chrome", "ChromeCleanupEnabled");

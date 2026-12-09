@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace Optimizer {
     internal static class CleanHelper {
-        [DllImport("Shell32.dll")]
+        [DllImport("Shell32.dll", CharSet = CharSet.Unicode)]
         static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, RecycleFlag dwFlags);
 
         // SYSTEM FOLDERS
@@ -15,9 +15,7 @@ namespace Optimizer {
         internal static readonly string ProfileAppDataRoaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         internal static readonly string ProgramData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         internal static readonly string ProfileAppDataLocal = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        //internal static readonly string ProfileAppDataLocalLow = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low";
-        //internal static readonly string OSDrive = System32Folder.Substring(0, 3);
-        internal static readonly string OSDriveWindows = Environment.GetEnvironmentVariable("WINDIR", EnvironmentVariableTarget.Machine);
+        internal static readonly string OSDriveWindows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
         // INTERNET EXPLORER CACHE
         static string[] ieCache =
@@ -120,6 +118,7 @@ namespace Optimizer {
 
         internal static void PreviewFolder(string path)
         {
+            if (string.IsNullOrWhiteSpace(path)) return;
             try
             {
                 if (File.Exists(path))
@@ -128,22 +127,29 @@ namespace Optimizer {
                     return;
                 }
 
-                DirectoryInfo di = new DirectoryInfo(path);
+                if (!Directory.Exists(path)) return;
 
-                foreach (FileInfo file in di.GetFiles("*", SearchOption.AllDirectories))
+                Stack<string> pending = new Stack<string>();
+                pending.Push(path);
+                while (pending.Count > 0)
                 {
+                    string current = pending.Pop();
                     try
                     {
-                        PreviewCleanList.Add(file.FullName);
+                        foreach (string file in Directory.EnumerateFiles(current))
+                        {
+                            PreviewCleanList.Add(file);
+                        }
                     }
                     catch { }
-                }
 
-                foreach (DirectoryInfo dir in di.GetDirectories("*", SearchOption.AllDirectories))
-                {
                     try
                     {
-                        PreviewCleanList.Add(dir.FullName);
+                        foreach (string dir in Directory.EnumerateDirectories(current))
+                        {
+                            PreviewCleanList.Add(dir);
+                            pending.Push(dir);
+                        }
                     }
                     catch { }
                 }
@@ -153,12 +159,24 @@ namespace Optimizer {
 
         internal static void Clean()
         {
+            List<string> dirs = new List<string>();
             foreach (string x in PreviewCleanList)
             {
                 try
                 {
-                    if (Directory.Exists(x)) Directory.Delete(x);
                     if (File.Exists(x)) File.Delete(x);
+                    else if (Directory.Exists(x)) dirs.Add(x);
+                }
+                catch { continue; }
+            }
+
+            // Delete deepest subdirectories first so parent directories succeed
+            dirs.Sort((a, b) => b.Length.CompareTo(a.Length));
+            foreach (string dir in dirs)
+            {
+                try
+                {
+                    if (Directory.Exists(dir)) Directory.Delete(dir, false);
                 }
                 catch { continue; }
             }
@@ -204,25 +222,45 @@ namespace Optimizer {
 
         internal static ByteSize CalculateSize(string fileOrFolder)
         {
-            ByteSize totalSize = new ByteSize(0);
-            bool isFolder = Directory.Exists(fileOrFolder);
+            long bytes = 0;
+            if (string.IsNullOrWhiteSpace(fileOrFolder)) return new ByteSize(0);
 
             try
             {
-                if (isFolder)
+                if (Directory.Exists(fileOrFolder))
                 {
-                    DirectoryInfo dir = new DirectoryInfo(fileOrFolder);
-                    totalSize += totalSize.AddBytes(dir.EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length));
+                    Stack<string> pending = new Stack<string>();
+                    pending.Push(fileOrFolder);
+                    while (pending.Count > 0)
+                    {
+                        string current = pending.Pop();
+                        try
+                        {
+                            foreach (string file in Directory.EnumerateFiles(current))
+                            {
+                                try { bytes += new FileInfo(file).Length; } catch { }
+                            }
+                        }
+                        catch { }
+
+                        try
+                        {
+                            foreach (string dir in Directory.EnumerateDirectories(current))
+                            {
+                                pending.Push(dir);
+                            }
+                        }
+                        catch { }
+                    }
                 }
-                else
+                else if (File.Exists(fileOrFolder))
                 {
-                    FileInfo file = new FileInfo(fileOrFolder);
-                    totalSize = totalSize.AddBytes(file.Length);
+                    bytes = new FileInfo(fileOrFolder).Length;
                 }
             }
             catch { }
 
-            return totalSize;
+            return ByteSize.FromBytes(bytes);
         }
 
         internal static void PreviewEdgeClean(bool cache, bool cookies, bool seachHistory, bool session)

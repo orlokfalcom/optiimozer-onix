@@ -9,6 +9,7 @@ namespace Optimizer {
         internal readonly static string ExtractedIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\ExtractedIcons\\";
         internal readonly static string FavIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\FavIcons\\";
         internal readonly static string StartupItemsBackupFolder = CleanHelper.ProgramData + "\\Optimizer\\StartupBackup\\";
+        internal readonly static string RepairBackupsFolder = CleanHelper.ProgramData + "\\Optimizer\\RepairBackups\\";
 
         readonly static string[] readyMadeMenusItems =
         {
@@ -91,6 +92,10 @@ namespace Optimizer {
             if (!Directory.Exists(StartupItemsBackupFolder))
             {
                 Directory.CreateDirectory(StartupItemsBackupFolder);
+            }
+            if (!Directory.Exists(RepairBackupsFolder))
+            {
+                Directory.CreateDirectory(RepairBackupsFolder);
             }
 
             for (int i = 0; i < readyMadeMenusItems.Length; i++)

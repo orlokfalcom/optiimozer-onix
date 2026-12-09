@@ -413,32 +413,50 @@ namespace Optimizer {
             Type asyncInfo = WinRtType("Windows.Foundation.IAsyncInfo", "Windows.Foundation");
             if (pm == null || asyncInfo == null) return false;
 
-            object operation = pm.GetType().GetMethod("RemovePackageAsync", new[] { typeof(string) }).Invoke(pm, new object[] { fullName });
+            MethodInfo removeMethod = pm.GetType().GetMethod("RemovePackageAsync", new[] { typeof(string) });
             PropertyInfo status = asyncInfo.GetProperty("Status");
+            if (removeMethod == null || status == null) return false;
 
-            string state;
-            while ((state = status.GetValue(operation, null).ToString()) == "Started")
+            object operation = removeMethod.Invoke(pm, new object[] { fullName });
+            if (operation == null) return false;
+
+            string state = string.Empty;
+            DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+            while ((state = status.GetValue(operation, null)?.ToString() ?? string.Empty) == "Started")
             {
+                if (DateTime.UtcNow > deadline)
+                {
+                    Logger.LogError("UWPHelper.RemovePackage", fullName + ": Timed out waiting for WinRT PackageManager.", string.Empty);
+                    return false;
+                }
                 Thread.Sleep(100);
             }
 
             if (state == "Completed") return true;
 
-            Exception error = asyncInfo.GetProperty("ErrorCode").GetValue(operation, null) as Exception;
+            Exception error = asyncInfo.GetProperty("ErrorCode")?.GetValue(operation, null) as Exception;
             Logger.LogError("UWPHelper.RemovePackage", fullName + ": " + (error != null ? error.Message : state), string.Empty);
             return false;
         }
 
         static bool RemoveWithPowerShell(string appName)
         {
-            using (PowerShell script = PowerShell.Create())
+            try
             {
-                script.AddScript(string.Format("Get-AppxPackage -AllUsers '{0}' | Remove-AppxPackage", appName));
-                script.Invoke();
-                return script.Streams.Error.Count > 0;
-
-                // not working on Windows 7 anymore
-                //return script.HadErrors;
+                using (PowerShell script = PowerShell.Create())
+                {
+                    script.AddCommand("Get-AppxPackage")
+                        .AddParameter("AllUsers")
+                        .AddParameter("Name", appName)
+                        .AddCommand("Remove-AppxPackage");
+                    script.Invoke();
+                    return script.Streams.Error.Count > 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("UWPHelper.RemoveWithPowerShell", ex.Message, ex.StackTrace);
+                return true;
             }
         }
 
@@ -446,11 +464,19 @@ namespace Optimizer {
         {
             string cmd = "Get-AppxPackage -AllUsers | Foreach {Add-AppxPackage -DisableDevelopmentMode -Register \"$($_.InstallLocation)\\AppXManifest.xml\"}";
 
-            using (PowerShell script = PowerShell.Create())
+            try
             {
-                script.AddScript(cmd);
-                script.Invoke();
-                return script.Streams.Error.Count > 0;
+                using (PowerShell script = PowerShell.Create())
+                {
+                    script.AddScript(cmd);
+                    script.Invoke();
+                    return script.Streams.Error.Count > 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("UWPHelper.RestoreAllUWPApps", ex.Message, ex.StackTrace);
+                return true;
             }
         }
     }

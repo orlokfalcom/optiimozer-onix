@@ -30,7 +30,7 @@ namespace Optimizer {
         internal static string[] CloudflareDNSv6 = { "2606:4700:4700::1111", "2606:4700:4700::1001" };
 
         internal static string[] Quad9DNSv4 = { "9.9.9.9", "149.112.112.112" };
-        internal static string[] Quad9DNSv6 = { "2620:fe::fe", string.Empty };
+        internal static string[] Quad9DNSv6 = { "2620:fe::fe", "2620:fe::9" };
 
         internal static string[] CleanBrowsingDNSv4 = { "185.228.168.168", "185.228.168.169" };
         internal static string[] CleanBrowsingDNSv6 = { "2a0d:2a00:1::", "2a0d:2a00:2::" };
@@ -44,12 +44,8 @@ namespace Optimizer {
         internal static string[] AdguardDNSv4 = { "94.140.14.14", "94.140.15.15" };
         internal static string[] AdguardDNSv6 = { "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff" };
 
-        internal static Ping pinger = new Ping();
-
         internal static bool ShowHiddenAdapters = false;
         internal static NetworkInterface[] NetworkAdapters = GetActiveNetworkAdapters();
-
-        static IPAddress addressToPing;
 
         internal static NetworkInterface[] GetActiveNetworkAdapters()
         {
@@ -60,19 +56,21 @@ namespace Optimizer {
                 if (!ShowHiddenAdapters) NetworkAdapters = NetworkInterface.GetAllNetworkInterfaces().Where(
                     a => a.OperationalStatus == OperationalStatus.Up &&
                     (a.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 || a.NetworkInterfaceType == NetworkInterfaceType.Ethernet) &&
-                    a.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily.ToString() == "InterNetwork")).ToArray();
+                    a.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork)).ToArray();
             }
             catch (Exception ex)
             {
                 Logger.LogError("PingerHelper.GetActiveNetworkAdapters", ex.Message, ex.StackTrace);
-                return null;
+                NetworkAdapters = new NetworkInterface[0];
+                return NetworkAdapters;
             }
 
-            return NetworkAdapters;
+            return NetworkAdapters ?? new NetworkInterface[0];
         }
 
         internal static IEnumerable<string> GetDNSFromNetworkAdapter(NetworkInterface nic)
         {
+            if (nic == null) return Enumerable.Empty<string>();
             try
             {
                 return nic.GetIPProperties().DnsAddresses.Select(z => z.ToString());
@@ -80,45 +78,53 @@ namespace Optimizer {
             catch (Exception ex)
             {
                 Logger.LogError("PingerHelper.GetDNSFromNetworkAdapter", ex.Message, ex.StackTrace);
-                return null;
+                return Enumerable.Empty<string>();
             }
+        }
+
+        static bool IsValidIp(string value, AddressFamily family)
+        {
+            return !string.IsNullOrWhiteSpace(value)
+                && IPAddress.TryParse(value.Trim(), out IPAddress ip)
+                && ip.AddressFamily == family;
         }
 
         internal static void SetDNS(string nic, string[] dnsv4, string[] dnsv6)
         {
-            string cmdv4Alternate = string.Empty;
-            string cmdv6Alternate = string.Empty;
+            if (string.IsNullOrWhiteSpace(nic)) return;
+            string safeNic = nic.Replace("\"", string.Empty);
 
-            string cmdv4Primary = $"netsh interface ipv4 set dnsservers {nic} static {dnsv4[0]} primary";
-            if (dnsv4.Length == 2)
+            if (dnsv4 != null && dnsv4.Length > 0 && IsValidIp(dnsv4[0], AddressFamily.InterNetwork))
             {
-                cmdv4Alternate = $"netsh interface ipv4 add dnsservers {nic} {dnsv4[1]} index=2";
+                Utilities.RunCommand($"netsh interface ipv4 set dnsservers name=\"{safeNic}\" static {dnsv4[0].Trim()} primary");
+                if (dnsv4.Length > 1 && IsValidIp(dnsv4[1], AddressFamily.InterNetwork))
+                {
+                    Utilities.RunCommand($"netsh interface ipv4 add dnsservers name=\"{safeNic}\" {dnsv4[1].Trim()} index=2");
+                }
             }
 
-            string cmdv6Primary = $"netsh interface ipv6 set dnsservers {nic} static {dnsv6[0]} primary";
-            if (dnsv6.Length == 2)
+            if (dnsv6 != null && dnsv6.Length > 0 && IsValidIp(dnsv6[0], AddressFamily.InterNetworkV6))
             {
-                cmdv6Alternate = $"netsh interface ipv6 add dnsservers {nic} {dnsv6[1]} index=2";
+                Utilities.RunCommand($"netsh interface ipv6 set dnsservers name=\"{safeNic}\" static {dnsv6[0].Trim()} primary");
+                if (dnsv6.Length > 1 && IsValidIp(dnsv6[1], AddressFamily.InterNetworkV6))
+                {
+                    Utilities.RunCommand($"netsh interface ipv6 add dnsservers name=\"{safeNic}\" {dnsv6[1].Trim()} index=2");
+                }
             }
-
-
-            Utilities.RunCommand(cmdv4Primary);
-            Utilities.RunCommand(cmdv4Alternate);
-            Utilities.RunCommand(cmdv6Primary);
-            Utilities.RunCommand(cmdv6Alternate);
         }
 
         internal static void ResetDefaultDNS(string nic)
         {
-            string cmdv4 = $"netsh interface ipv4 set dnsservers {nic} dhcp";
-            string cmdv6 = $"netsh interface ipv6 set dnsservers {nic} dhcp";
+            if (string.IsNullOrWhiteSpace(nic)) return;
+            string safeNic = nic.Replace("\"", string.Empty);
 
-            Utilities.RunCommand(cmdv4);
-            Utilities.RunCommand(cmdv6);
+            Utilities.RunCommand($"netsh interface ipv4 set dnsservers name=\"{safeNic}\" dhcp");
+            Utilities.RunCommand($"netsh interface ipv6 set dnsservers name=\"{safeNic}\" dhcp");
         }
 
         internal static void ResetDefaultDNSForAllNICs()
         {
+            if (NetworkAdapters == null) return;
             foreach (string nic in NetworkAdapters.Select(x => x.Name))
             {
                 ResetDefaultDNS(nic);
@@ -127,6 +133,7 @@ namespace Optimizer {
 
         internal static void SetDNSForAllNICs(string[] dnsv4, string[] dnsv6)
         {
+            if (NetworkAdapters == null) return;
             foreach (string nic in NetworkAdapters.Select(x => x.Name))
             {
                 SetDNS(nic, dnsv4, dnsv6);
@@ -135,13 +142,18 @@ namespace Optimizer {
 
         internal static PingReply PingHost(string nameOrAddress)
         {
-            PingReply reply;
+            if (string.IsNullOrWhiteSpace(nameOrAddress)) return null;
             try
             {
-                addressToPing = Dns.GetHostAddresses(nameOrAddress).First(address => address.AddressFamily == AddressFamily.InterNetwork);
+                IPAddress[] addresses = Dns.GetHostAddresses(nameOrAddress.Trim());
+                IPAddress target = addresses.FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)
+                    ?? addresses.FirstOrDefault();
+                if (target == null) return null;
 
-                reply = pinger.Send(addressToPing);
-                return reply;
+                using (Ping p = new Ping())
+                {
+                    return p.Send(target, 3000);
+                }
             }
             catch
             {
@@ -155,18 +167,20 @@ namespace Optimizer {
             const int timeout = 1000;
             string host = OptionsHelper.CurrentOptions.InternalDNS ?? Constants.INTERNAL_DNS;
 
-            var ping = new Ping();
-            var buffer = new byte[32];
-            var pingOptions = new PingOptions();
+            using (var ping = new Ping())
+            {
+                var buffer = new byte[32];
+                var pingOptions = new PingOptions();
 
-            try
-            {
-                var reply = ping.Send(host, timeout, buffer, pingOptions);
-                return (reply != null && reply.Status == IPStatus.Success);
-            }
-            catch (Exception)
-            {
-                return false;
+                try
+                {
+                    var reply = ping.Send(host, timeout, buffer, pingOptions);
+                    return (reply != null && reply.Status == IPStatus.Success);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
             }
         }
 

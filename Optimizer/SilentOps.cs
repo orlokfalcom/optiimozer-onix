@@ -64,11 +64,12 @@ namespace Optimizer {
 
         internal static bool ProcessWindowsVersionCompatibility()
         {
-            return CurrentSilentConfig.WindowsVersion == ((int)Utilities.CurrentWindowsVersion);
+            return CurrentSilentConfig != null && CurrentSilentConfig.WindowsVersion == ((int)Utilities.CurrentWindowsVersion);
         }
 
         internal static void ProcessPostAction()
         {
+            if (CurrentSilentConfig?.PostAction == null) return;
             if (CurrentSilentConfig.PostAction.Restart.HasValue &&
                 CurrentSilentConfig.PostAction.Restart.Value == true)
             {
@@ -89,31 +90,35 @@ namespace Optimizer {
 
         internal static void ProcessCleaner()
         {
+            if (CurrentSilentConfig?.Cleaner == null) return;
+            CleanHelper.PreviewCleanList.Clear();
+            CleanHelper.PreviewSizeToBeFreed = new ByteSize(0);
+
             if (CurrentSilentConfig.Cleaner.TempFiles.HasValue && CurrentSilentConfig.Cleaner.TempFiles.Value) CleanHelper.PreviewTemp();
             if (CurrentSilentConfig.Cleaner.BsodDumps.HasValue && CurrentSilentConfig.Cleaner.BsodDumps.Value) CleanHelper.PreviewMinidumps();
             if (CurrentSilentConfig.Cleaner.ErrorReports.HasValue && CurrentSilentConfig.Cleaner.ErrorReports.Value) CleanHelper.PreviewErrorReports();
             if (CurrentSilentConfig.Cleaner.InternetExplorer.HasValue && CurrentSilentConfig.Cleaner.InternetExplorer.Value) CleanHelper.PreviewInternetExplorerCache();
 
-            bool chromeCache = (CurrentSilentConfig.Cleaner.GoogleChrome.Cache.HasValue) ? CurrentSilentConfig.Cleaner.GoogleChrome.Cache.Value : false;
-            bool chromeCookies = (CurrentSilentConfig.Cleaner.GoogleChrome.Cookies.HasValue) ? CurrentSilentConfig.Cleaner.GoogleChrome.Cookies.Value : false;
-            bool chromeHistory = (CurrentSilentConfig.Cleaner.GoogleChrome.History.HasValue) ? CurrentSilentConfig.Cleaner.GoogleChrome.History.Value : false;
-            bool chromeSession = (CurrentSilentConfig.Cleaner.GoogleChrome.Session.HasValue) ? CurrentSilentConfig.Cleaner.GoogleChrome.Session.Value : false;
-            bool chromePasswords = (CurrentSilentConfig.Cleaner.GoogleChrome.Passwords.HasValue) ? CurrentSilentConfig.Cleaner.GoogleChrome.Passwords.Value : false;
+            bool chromeCache = CurrentSilentConfig.Cleaner.GoogleChrome?.Cache == true;
+            bool chromeCookies = CurrentSilentConfig.Cleaner.GoogleChrome?.Cookies == true;
+            bool chromeHistory = CurrentSilentConfig.Cleaner.GoogleChrome?.History == true;
+            bool chromeSession = CurrentSilentConfig.Cleaner.GoogleChrome?.Session == true;
+            bool chromePasswords = CurrentSilentConfig.Cleaner.GoogleChrome?.Passwords == true;
 
-            bool ffCache = (CurrentSilentConfig.Cleaner.MozillaFirefox.Cache.HasValue) ? CurrentSilentConfig.Cleaner.MozillaFirefox.Cache.Value : false;
-            bool ffCookies = (CurrentSilentConfig.Cleaner.MozillaFirefox.Cookies.HasValue) ? CurrentSilentConfig.Cleaner.MozillaFirefox.Cookies.Value : false;
-            bool ffHistory = (CurrentSilentConfig.Cleaner.MozillaFirefox.History.HasValue) ? CurrentSilentConfig.Cleaner.MozillaFirefox.History.Value : false;
+            bool ffCache = CurrentSilentConfig.Cleaner.MozillaFirefox?.Cache == true;
+            bool ffCookies = CurrentSilentConfig.Cleaner.MozillaFirefox?.Cookies == true;
+            bool ffHistory = CurrentSilentConfig.Cleaner.MozillaFirefox?.History == true;
 
-            bool braveCache = (CurrentSilentConfig.Cleaner.BraveBrowser.Cache.HasValue) ? CurrentSilentConfig.Cleaner.BraveBrowser.Cache.Value : false;
-            bool braveCookies = (CurrentSilentConfig.Cleaner.BraveBrowser.Cookies.HasValue) ? CurrentSilentConfig.Cleaner.BraveBrowser.Cookies.Value : false;
-            bool braveHistory = (CurrentSilentConfig.Cleaner.BraveBrowser.History.HasValue) ? CurrentSilentConfig.Cleaner.BraveBrowser.History.Value : false;
-            bool braveSession = (CurrentSilentConfig.Cleaner.BraveBrowser.Session.HasValue) ? CurrentSilentConfig.Cleaner.BraveBrowser.Session.Value : false;
-            bool bravePasswords = (CurrentSilentConfig.Cleaner.BraveBrowser.Passwords.HasValue) ? CurrentSilentConfig.Cleaner.BraveBrowser.Passwords.Value : false;
+            bool braveCache = CurrentSilentConfig.Cleaner.BraveBrowser?.Cache == true;
+            bool braveCookies = CurrentSilentConfig.Cleaner.BraveBrowser?.Cookies == true;
+            bool braveHistory = CurrentSilentConfig.Cleaner.BraveBrowser?.History == true;
+            bool braveSession = CurrentSilentConfig.Cleaner.BraveBrowser?.Session == true;
+            bool bravePasswords = CurrentSilentConfig.Cleaner.BraveBrowser?.Passwords == true;
 
-            bool edgeCache = (CurrentSilentConfig.Cleaner.MicrosoftEdge.Cache.HasValue) ? CurrentSilentConfig.Cleaner.MicrosoftEdge.Cache.Value : false;
-            bool edgeCookies = (CurrentSilentConfig.Cleaner.MicrosoftEdge.Cookies.HasValue) ? CurrentSilentConfig.Cleaner.MicrosoftEdge.Cookies.Value : false;
-            bool edgeHistory = (CurrentSilentConfig.Cleaner.MicrosoftEdge.History.HasValue) ? CurrentSilentConfig.Cleaner.MicrosoftEdge.History.Value : false;
-            bool edgeSession = (CurrentSilentConfig.Cleaner.MicrosoftEdge.Session.HasValue) ? CurrentSilentConfig.Cleaner.MicrosoftEdge.Session.Value : false;
+            bool edgeCache = CurrentSilentConfig.Cleaner.MicrosoftEdge?.Cache == true;
+            bool edgeCookies = CurrentSilentConfig.Cleaner.MicrosoftEdge?.Cookies == true;
+            bool edgeHistory = CurrentSilentConfig.Cleaner.MicrosoftEdge?.History == true;
+            bool edgeSession = CurrentSilentConfig.Cleaner.MicrosoftEdge?.Session == true;
 
             CleanHelper.PreviewChromeClean(chromeCache, chromeCookies, chromeHistory, chromeSession, chromePasswords);
             CleanHelper.PreviewFireFoxClean(ffCache, ffCookies, ffHistory);
@@ -127,10 +132,11 @@ namespace Optimizer {
 
         internal static void ProcessHosts()
         {
-            var addList = CurrentSilentConfig.HostsEditor.Add.Where(x => !string.IsNullOrEmpty(x.Domain) && !string.IsNullOrEmpty(x.IpAddress));
-            var blockList = CurrentSilentConfig.HostsEditor.Block.Where(x => !string.IsNullOrEmpty(x));
-            var removeList = CurrentSilentConfig.HostsEditor.Remove.Where(x => !string.IsNullOrEmpty(x));
-            var includeWwwCname = CurrentSilentConfig.HostsEditor.IncludeWwwCname.HasValue ? CurrentSilentConfig.HostsEditor.IncludeWwwCname.Value : false;
+            if (CurrentSilentConfig?.HostsEditor == null) return;
+            var addList = (CurrentSilentConfig.HostsEditor.Add ?? new AddHostsEntry[0]).Where(x => x != null && !string.IsNullOrEmpty(x.Domain) && !string.IsNullOrEmpty(x.IpAddress));
+            var blockList = (CurrentSilentConfig.HostsEditor.Block ?? new string[0]).Where(x => !string.IsNullOrEmpty(x));
+            var removeList = (CurrentSilentConfig.HostsEditor.Remove ?? new string[0]).Where(x => !string.IsNullOrEmpty(x));
+            var includeWwwCname = CurrentSilentConfig.HostsEditor.IncludeWwwCname == true;
 
             foreach (AddHostsEntry x in addList)
             {
@@ -155,6 +161,7 @@ namespace Optimizer {
 
         internal static void ProcessPinger()
         {
+            if (CurrentSilentConfig?.Pinger == null) return;
             string dnsOption = CurrentSilentConfig.Pinger.SetDns;
 
             if (dnsOption == Constants.CustomDNS)

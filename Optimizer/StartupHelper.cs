@@ -70,14 +70,21 @@ namespace Optimizer {
                     if (key != null)
                     {
                         string[] valueNames = key.GetValueNames();
+                        if (valueNames.Length == 0)
+                        {
+                            key.Dispose();
+                            return;
+                        }
 
                         foreach (string x in valueNames)
                         {
                             try
                             {
+                                object raw = key.GetValue(x);
+                                if (raw == null) continue;
                                 RegistryStartupItem item = new RegistryStartupItem();
                                 item.Name = x;
-                                item.FileLocation = key.GetValue(x).ToString();
+                                item.FileLocation = raw.ToString();
                                 item.Key = key;
                                 item.RegistryLocation = location;
                                 item.StartupType = type;
@@ -155,22 +162,40 @@ namespace Optimizer {
 
             if (Directory.Exists(CurrentUserStartupFolder))
             {
-                IEnumerable<string> currentUserFiles = Directory.EnumerateFiles(CurrentUserStartupFolder, "*.*", SearchOption.AllDirectories)
-                    .Where(s => s.EndsWith(".exe") || s.EndsWith(".bat") || s.EndsWith(".cmd"));
+                try
+                {
+                    IEnumerable<string> currentUserFiles = Directory.EnumerateFiles(CurrentUserStartupFolder, "*.*", SearchOption.AllDirectories)
+                        .Where(s => s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                            || s.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+                            || s.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase));
 
-                IEnumerable<string> currentUserShortcuts = Directory.GetFiles(CurrentUserStartupFolder, "*.lnk", SearchOption.AllDirectories);
+                    IEnumerable<string> currentUserShortcuts = Directory.GetFiles(CurrentUserStartupFolder, "*.lnk", SearchOption.AllDirectories);
 
-                GetFolderStartupItemsHelper(ref startupItems, currentUserFiles, currentUserShortcuts, StartupItemLocation.CUStartupFolder);
+                    GetFolderStartupItemsHelper(ref startupItems, currentUserFiles, currentUserShortcuts, StartupItemLocation.CUStartupFolder);
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("StartupHelper.CurrentUserStartupFolder", ex.Message, ex.StackTrace);
+                }
             }
 
             if (Directory.Exists(LocalMachineStartupFolder))
             {
-                IEnumerable<string> localMachineFiles = Directory.EnumerateFiles(LocalMachineStartupFolder, "*.*", SearchOption.AllDirectories)
-                    .Where(s => s.EndsWith(".exe") || s.EndsWith(".bat") || s.EndsWith(".cmd"));
+                try
+                {
+                    IEnumerable<string> localMachineFiles = Directory.EnumerateFiles(LocalMachineStartupFolder, "*.*", SearchOption.AllDirectories)
+                        .Where(s => s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                            || s.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+                            || s.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase));
 
-                IEnumerable<string> localMachineShortcuts = Directory.GetFiles(LocalMachineStartupFolder, "*.lnk", SearchOption.AllDirectories);
+                    IEnumerable<string> localMachineShortcuts = Directory.GetFiles(LocalMachineStartupFolder, "*.lnk", SearchOption.AllDirectories);
 
-                GetFolderStartupItemsHelper(ref startupItems, localMachineFiles, localMachineShortcuts, StartupItemLocation.LMStartupFolder);
+                    GetFolderStartupItemsHelper(ref startupItems, localMachineFiles, localMachineShortcuts, StartupItemLocation.LMStartupFolder);
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("StartupHelper.LocalMachineStartupFolder", ex.Message, ex.StackTrace);
+                }
             }
 
             foreach (StartupItem item in startupItems) StartupApproval.Refresh(item);

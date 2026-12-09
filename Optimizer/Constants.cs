@@ -12,6 +12,7 @@
         internal static string CLEANER_TOOL = "cleaner";
         internal static string INTEGRATOR_TOOL = "integrator";
         internal static string PINGER_TOOL = "pinger";
+        internal static string DIAGNOSTICS_TOOL = "diagnostics";
 
         internal static string ENGLISH = "English";
         internal static string RUSSIAN = "Русский";

@@ -14,16 +14,22 @@ namespace Optimizer {
 
         internal static void CreateCustomCommand(string file, string keyword)
         {
-            if (!keyword.EndsWith(".exe"))
+            if (string.IsNullOrWhiteSpace(file) || string.IsNullOrWhiteSpace(keyword)) return;
+
+            if (!keyword.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
                 keyword = keyword + ".exe";
             }
 
-            string key = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + keyword;
+            string subKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + keyword;
+            string dir = Path.GetDirectoryName(file) ?? string.Empty;
 
-            Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + keyword);
-            Registry.SetValue(key, "", file);
-            Registry.SetValue(key, "Path", file.Substring(0, file.LastIndexOf("\\")));
+            using (RegistryKey created = Registry.LocalMachine.CreateSubKey(subKeyPath))
+            {
+                if (created == null) return;
+                created.SetValue("", file);
+                created.SetValue("Path", dir);
+            }
         }
 
         internal static List<string> GetCustomCommands()
@@ -32,6 +38,7 @@ namespace Optimizer {
 
             using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\"))
             {
+                if (key == null) return items;
                 foreach (string command in key.GetSubKeyNames())
                 {
                     items.Add(command);
@@ -50,7 +57,8 @@ namespace Optimizer {
         {
             using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell\" + itemName, true))
             {
-                key.CreateSubKey("command", RegistryKeyPermissionCheck.Default);
+                if (key == null) return;
+                using (key.CreateSubKey("command", RegistryKeyPermissionCheck.Default)) { }
             }
         }
 
@@ -60,6 +68,7 @@ namespace Optimizer {
 
             using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell", false))
             {
+                if (key == null) return items;
                 foreach (string item in key.GetSubKeyNames())
                 {
                     // filter the list, so the default items will not be visible
@@ -100,7 +109,10 @@ namespace Optimizer {
         {
             try
             {
-                return Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell\" + name, false) != null;
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell\" + name, false))
+                {
+                    return key != null;
+                }
             }
             catch (Exception ex)
             {
@@ -113,7 +125,11 @@ namespace Optimizer {
         {
             try
             {
-                return Registry.ClassesRoot.OpenSubKey(@"*\shell\runas", false).GetValue("").ToString() == "Take Ownership";
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"*\shell\runas", false))
+                {
+                    if (key == null) return false;
+                    return string.Equals(key.GetValue("") as string, "Take Ownership", StringComparison.OrdinalIgnoreCase);
+                }
             }
             catch (Exception ex)
             {
@@ -126,7 +142,10 @@ namespace Optimizer {
         {
             try
             {
-                return Registry.ClassesRoot.OpenSubKey(@"Directory\shell\OpenWithCMD", false) != null;
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"Directory\shell\OpenWithCMD", false))
+                {
+                    return key != null;
+                }
             }
             catch (Exception ex)
             {
@@ -139,6 +158,7 @@ namespace Optimizer {
         {
             using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell", true))
             {
+                if (key == null || items == null) return;
                 foreach (string item in items)
                 {
                     try
@@ -157,15 +177,30 @@ namespace Optimizer {
         {
             string iconPath = string.Empty;
 
-            if (File.Exists(fileName))
+            try
             {
-                Icon ico = Icon.ExtractAssociatedIcon(fileName);
+                if (!string.IsNullOrWhiteSpace(fileName) && File.Exists(fileName))
+                {
+                    string safeName = Utilities.SanitizeFileFolderName(itemName);
+                    if (string.IsNullOrEmpty(safeName)) safeName = "icon";
+                    string destination = Path.Combine(CoreHelper.ExtractedIconsFolder, safeName + ".ico");
 
-                Clipboard.SetImage(ico.ToBitmap());
-                Clipboard.GetImage().Save(CoreHelper.ExtractedIconsFolder + itemName + ".ico", ImageFormat.Bmp);
-                Clipboard.Clear();
-
-                iconPath = CoreHelper.ExtractedIconsFolder + itemName + ".ico";
+                    using (Icon ico = Icon.ExtractAssociatedIcon(fileName))
+                    {
+                        if (ico != null)
+                        {
+                            using (FileStream fs = new FileStream(destination, FileMode.Create, FileAccess.Write))
+                            {
+                                ico.Save(fs);
+                            }
+                            iconPath = destination;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Integrator.ExtractIconFromExecutable", ex.Message, ex.StackTrace);
             }
 
             return iconPath;
@@ -180,9 +215,31 @@ namespace Optimizer {
                 Uri url = new Uri(link);
                 if (url.HostNameType == UriHostNameType.Dns)
                 {
-                    Image.FromStream(((HttpWebResponse)WebRequest.Create("http://" + url.Host + "/favicon.ico").GetResponse()).GetResponseStream()).Save(CoreHelper.FavIconsFolder + name + ".ico", ImageFormat.Bmp);
+                    string safeName = Utilities.SanitizeFileFolderName(name);
+                    if (string.IsNullOrEmpty(safeName)) safeName = "favicon";
+                    string destination = Path.Combine(CoreHelper.FavIconsFolder, safeName + ".ico");
 
-                    favicon = CoreHelper.FavIconsFolder + name + ".ico";
+                    string[] schemes = { "https://", "http://" };
+                    foreach (string scheme in schemes)
+                    {
+                        try
+                        {
+                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(scheme + url.Host + "/favicon.ico");
+                            req.Timeout = 8000;
+                            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                            using (Stream stream = resp.GetResponseStream())
+                            {
+                                if (stream == null) continue;
+                                using (Image img = Image.FromStream(stream))
+                                {
+                                    img.Save(destination, ImageFormat.Bmp);
+                                }
+                            }
+                            favicon = destination;
+                            break;
+                        }
+                        catch { }
+                    }
                 }
             }
             catch (Exception ex)
@@ -197,7 +254,8 @@ namespace Optimizer {
         {
             using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell", true))
             {
-                key.CreateSubKey(name, RegistryKeyPermissionCheck.Default);
+                if (key == null) return;
+                using (key.CreateSubKey(name, RegistryKeyPermissionCheck.Default)) { }
             }
 
             CreateDefaultCommand(name);
@@ -205,13 +263,6 @@ namespace Optimizer {
             if (shift)
             {
                 Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name, "Extended", "");
-            }
-            else
-            {
-                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"DesktopBackground\Shell\" + name, true))
-                {
-                    key.CreateSubKey(name, RegistryKeyPermissionCheck.Default);
-                }
             }
 
             Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name, "Icon", icon);
@@ -223,16 +274,13 @@ namespace Optimizer {
                     Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", item);
                     break;
                 case DesktopItemType.Folder:
-                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", "explorer " + item);
+                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", "explorer.exe \"" + item + "\"");
                     break;
                 case DesktopItemType.Link:
-                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", "explorer " + item);
+                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", "explorer.exe \"" + item + "\"");
                     break;
                 case DesktopItemType.File:
-                    string tmp = @"""";
-                    string tmp2 = "explorer.exe";
-
-                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", tmp2 + " " + tmp + item + tmp);
+                    Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", "explorer.exe \"" + item + "\"");
                     break;
                 case DesktopItemType.Command:
                     Registry.SetValue(@"HKEY_CLASSES_ROOT\DesktopBackground\Shell\" + name + "\\command", "", item);
@@ -304,14 +352,17 @@ namespace Optimizer {
                 string basePathKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
                 using (var key = Registry.LocalMachine.OpenSubKey(basePathKey, false))
                 {
-                    string result = key.GetValue("Path", new string[] { }).ToString();
-                    return result.Split(';');
+                    if (key == null) return new string[0];
+                    // Preserve %SystemRoot%, %ProgramFiles%, etc. so editing PATH never corrupts REG_EXPAND_SZ
+                    string result = key.GetValue("Path", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    if (string.IsNullOrEmpty(result)) return new string[0];
+                    return result.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
                 }
             }
             catch (Exception ex)
             {
                 Logger.LogError("Integrator.GetPathSystemVariables", ex.Message, ex.StackTrace);
-                return new string[] { };
+                return new string[0];
             }
         }
 

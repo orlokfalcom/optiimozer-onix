@@ -22,8 +22,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Processor");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Processor"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     cpu = new CPU();
 
@@ -31,9 +33,6 @@ namespace Optimizer {
                     cpu.L2CacheSize = ByteSize.FromKiloBytes(Convert.ToDouble(mo.Properties["L2CacheSize"].Value));
                     cpu.L3CacheSize = ByteSize.FromKiloBytes(Convert.ToDouble(mo.Properties["L3CacheSize"].Value));
                     cpu.Cores = Convert.ToUInt32(mo.Properties["NumberOfCores"].Value);
-
-                    // ThreadCount is for Windows 10+
-                    //cpu.Threads = Convert.ToUInt32(mo.Properties["ThreadCount"].Value);
 
                     cpu.LogicalCpus = Convert.ToUInt32(mo.Properties["NumberOfLogicalProcessors"].Value);
 
@@ -52,8 +51,10 @@ namespace Optimizer {
 
                     try
                     {
-                        ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_OperatingSystem");
-                        foreach (ManagementObject mo2 in searcher2.Get())
+                        using (ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_OperatingSystem"))
+                        using (ManagementObjectCollection results2 = searcher2.Get())
+                        foreach (ManagementObject mo2 in results2)
+                        using (mo2)
                         {
                             bool temp2 = Convert.ToBoolean(mo2.Properties["DataExecutionPrevention_Available"].Value);
                             cpu.DataExecutionPrevention = (temp2) ? "Yes" : "No";
@@ -81,7 +82,7 @@ namespace Optimizer {
         {
             using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", false))
             {
-                return key.GetValue("ProcessorNameString").ToString();
+                return key == null ? string.Empty : (key.GetValue("ProcessorNameString") as string ?? string.Empty);
             }
         }
 
@@ -91,8 +92,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_OperatingSystem");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_OperatingSystem"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     vm.TotalVirtualMemory = ByteSize.FromKiloBytes(Convert.ToUInt64(mo.Properties["TotalVirtualMemorySize"].Value));
                     vm.AvailableVirtualMemory = ByteSize.FromKiloBytes(Convert.ToUInt64(mo.Properties["FreeVirtualMemory"].Value));
@@ -114,8 +117,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_PhysicalMemory");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_PhysicalMemory"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     module = new RAM();
 
@@ -145,8 +150,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_BaseBoard");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_BaseBoard"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     Motherboard mobo = new Motherboard();
 
@@ -157,42 +164,38 @@ namespace Optimizer {
 
                     try
                     {
-                        ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_IDEController");
-                        foreach (ManagementObject mo2 in searcher2.Get())
+                        using (ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_IDEController"))
+                        using (ManagementObjectCollection results2 = searcher2.Get())
+                        foreach (ManagementObject mo2 in results2)
+                        using (mo2)
                         {
                             mobo.Chipset = Convert.ToString(mo2.Properties["Description"].Value);
+                            mobo.Revision = Convert.ToString(mo2.Properties["RevisionNumber"].Value);
                         }
                     }
                     catch { }
 
                     try
                     {
-                        ManagementObjectSearcher searcher3 = new ManagementObjectSearcher("SELECT * FROM Win32_IDEController");
-                        foreach (ManagementObject mo3 in searcher3.Get())
-                        {
-                            mobo.Revision = Convert.ToString(mo3.Properties["RevisionNumber"].Value);
-                        }
-                    }
-                    catch { }
-
-                    try
-                    {
-                        ManagementObjectSearcher searcher4 = new ManagementObjectSearcher("SELECT * FROM Win32_ComputerSystem");
-                        foreach (ManagementObject mo4 in searcher4.Get())
+                        using (ManagementObjectSearcher searcher4 = new ManagementObjectSearcher("SELECT * FROM Win32_ComputerSystem"))
+                        using (ManagementObjectCollection results4 = searcher4.Get())
+                        foreach (ManagementObject mo4 in results4)
+                        using (mo4)
                         {
                             mobo.SystemModel = Convert.ToString(mo4.Properties["Model"].Value);
                         }
                     }
                     catch { }
 
-                    ManagementObjectSearcher searcher5 = new ManagementObjectSearcher("SELECT * FROM Win32_BIOS");
-                    foreach (ManagementObject mo5 in searcher5.Get())
+                    using (ManagementObjectSearcher searcher5 = new ManagementObjectSearcher("SELECT * FROM Win32_BIOS"))
+                    using (ManagementObjectCollection results5 = searcher5.Get())
+                    foreach (ManagementObject mo5 in results5)
+                    using (mo5)
                     {
                         mobo.BIOSName = Convert.ToString(mo5.Properties["Name"].Value);
                         mobo.BIOSManufacturer = Convert.ToString(mo5.Properties["Manufacturer"].Value);
                         mobo.BIOSVersion = Convert.ToString(mo5.Properties["Version"].Value);
                         mobo.BIOSBuildNumber = Convert.ToString(mo5.Properties["BuildNumber"].Value);
-                        //ReleaseDate = DateTime.Parse(mo.Properties["ReleaseDate"].Value.ToString());
                     }
 
                     mobos.Add(mobo);
@@ -212,8 +215,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_DiskDrive");
-                foreach (ManagementObject mo2 in searcher2.Get())
+                using (ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_DiskDrive"))
+                using (ManagementObjectCollection results2 = searcher2.Get())
+                foreach (ManagementObject mo2 in results2)
+                using (mo2)
                 {
                     Disk disk = new Disk();
 
@@ -236,10 +241,16 @@ namespace Optimizer {
 
         public static void GetVolumes()
         {
+            Volumes.Clear();
+            Opticals.Clear();
+            Removables.Clear();
+
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Volume");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Volume"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     Volume volume = new Volume();
 
@@ -279,10 +290,15 @@ namespace Optimizer {
 
         public static void GetPeripherals()
         {
+            Keyboards.Clear();
+            PointingDevices.Clear();
+
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Keyboard");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_Keyboard"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     Keyboard keyboard = new Keyboard();
 
@@ -303,8 +319,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_PointingDevice");
-                foreach (ManagementObject mo2 in searcher2.Get())
+                using (ManagementObjectSearcher searcher2 = new ManagementObjectSearcher("SELECT * FROM Win32_PointingDevice"))
+                using (ManagementObjectCollection results2 = searcher2.Get())
+                foreach (ManagementObject mo2 in results2)
+                using (mo2)
                 {
                     PointingDevice pointingDevice = new PointingDevice();
 
@@ -335,8 +353,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_VideoController");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_VideoController"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     GPU gpu = new GPU();
 
@@ -362,10 +382,15 @@ namespace Optimizer {
 
         public static void GetNetworkAdapters()
         {
+            PhysicalAdapters.Clear();
+            VirtualAdapters.Clear();
+
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_NetworkAdapter");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_NetworkAdapter"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     NetworkDevice adapter = new NetworkDevice();
 
@@ -399,8 +424,10 @@ namespace Optimizer {
 
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_SoundDevice");
-                foreach (ManagementObject mo in searcher.Get())
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_SoundDevice"))
+                using (ManagementObjectCollection results = searcher.Get())
+                foreach (ManagementObject mo in results)
+                using (mo)
                 {
                     AudioDevice device = new AudioDevice();
 

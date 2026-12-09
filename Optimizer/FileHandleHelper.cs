@@ -2,14 +2,19 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Optimizer {
     public static class FileHandleHelper {
+        const int CCH_RM_SESSION_KEY = 32;
+
         public static List<Process> GetProcessesLockingFile(string path)
         {
+            if (string.IsNullOrWhiteSpace(path)) return new List<Process>();
+
             uint handle;
-            string key = Guid.NewGuid().ToString();
-            int res = RmStartSession(out handle, 0, key);
+            StringBuilder sessionKey = new StringBuilder(CCH_RM_SESSION_KEY + 1);
+            int res = RmStartSession(out handle, 0, sessionKey);
 
             if (res != 0) return null;
 
@@ -80,8 +85,8 @@ namespace Optimizer {
             uint nApplications, [In] RM_UNIQUE_PROCESS[] rgApplications, uint nServices,
             string[] rgsServiceNames);
 
-        [DllImport("rstrtmgr.dll", CharSet = CharSet.Auto)]
-        static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, string strSessionKey);
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, StringBuilder strSessionKey);
 
         [DllImport("rstrtmgr.dll")]
         static extern int RmEndSession(uint pSessionHandle);
@@ -93,25 +98,37 @@ namespace Optimizer {
 
         private static List<Process> EnumerateProcesses(uint pnProcInfoNeeded, uint handle, uint lpdwRebootReasons)
         {
-            var processes = new List<Process>(10);
+            const int MORE_DATA = 234;
+            const int maxRetries = 5;
 
-            var processInfo = new RM_PROCESS_INFO[pnProcInfoNeeded];
-            var pnProcInfo = pnProcInfoNeeded;
+            RM_PROCESS_INFO[] processInfo = null;
+            uint pnProcInfo = 0;
 
-            // Get the list
-            var res = RmGetList(handle, out pnProcInfoNeeded, ref pnProcInfo, processInfo, ref lpdwRebootReasons);
-
-            if (res != 0) return null;
-
-            for (int i = 0; i < pnProcInfo; i++)
+            for (int attempt = 0; attempt < maxRetries; attempt++)
             {
-                try
+                uint count = Math.Max(1u, pnProcInfoNeeded);
+                processInfo = new RM_PROCESS_INFO[count];
+                pnProcInfo = count;
+
+                int res = RmGetList(handle, out pnProcInfoNeeded, ref pnProcInfo, processInfo, ref lpdwRebootReasons);
+                if (res == 0)
                 {
-                    processes.Add(Process.GetProcessById(processInfo[i].Process.dwProcessId));
+                    var processes = new List<Process>((int)pnProcInfo);
+                    for (int i = 0; i < pnProcInfo; i++)
+                    {
+                        try
+                        {
+                            processes.Add(Process.GetProcessById(processInfo[i].Process.dwProcessId));
+                        }
+                        catch { }
+                    }
+                    return processes;
                 }
-                catch { }
+
+                if (res != MORE_DATA) return null;
             }
-            return processes;
+
+            return null;
         }
     }
 }

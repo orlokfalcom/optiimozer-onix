@@ -18,6 +18,30 @@ namespace Optimizer {
         internal static Options CurrentOptions = new Options();
 
         internal static dynamic TranslationList;
+        static JObject _englishFallback;
+        internal static bool LastConfigWasAutoRecovered { get; private set; }
+        internal static string LastRecoveredBackupPath { get; private set; }
+
+        internal static string GetTranslation(string key, string fallback = "")
+        {
+            if (string.IsNullOrEmpty(key)) return fallback ?? string.Empty;
+            try
+            {
+                JObject list = (object)TranslationList as JObject;
+                string value = list == null ? null : (string)list[key];
+                if (!string.IsNullOrEmpty(value)) return value;
+
+                if (_englishFallback == null)
+                {
+                    _englishFallback = JObject.Parse(Properties.Resources.EN);
+                }
+                string enValue = (string)_englishFallback[key];
+                if (!string.IsNullOrEmpty(enValue)) return enValue;
+            }
+            catch { }
+
+            return fallback ?? string.Empty;
+        }
 
         internal static Color GetContrastColor(Color c)
         {
@@ -62,8 +86,15 @@ namespace Optimizer {
 
             if (File.Exists(SettingsFile))
             {
-                string jsonFile = File.ReadAllText(SettingsFile);
-                if (JToken.DeepEquals(JObject.Parse(jsonFile), JObject.Parse(jsonMemory))) return;
+                try
+                {
+                    string jsonFile = File.ReadAllText(SettingsFile);
+                    if (JToken.DeepEquals(JObject.Parse(jsonFile), JObject.Parse(jsonMemory))) return;
+                }
+                catch
+                {
+                    // Existing settings file is malformed; proceed to overwrite atomically
+                }
             }
 
             string directory = Path.GetDirectoryName(SettingsFile);
@@ -90,123 +121,104 @@ namespace Optimizer {
             }
         }
 
+        internal static void ResetToDefaults()
+        {
+            CurrentOptions = new Options();
+            CurrentOptions.Theme = Color.FromArgb(153, 102, 204);
+            CurrentOptions.AppsFolder = string.Empty;
+            CurrentOptions.EnableTray = false;
+            CurrentOptions.AutoStart = false;
+            CurrentOptions.InternalDNS = Constants.INTERNAL_DNS;
+            CurrentOptions.UpdateOnLaunch = true;
+
+            CurrentOptions.DisableIndicium = false;
+            CurrentOptions.DisableAppsTool = false;
+            CurrentOptions.DisableHostsEditor = false;
+            CurrentOptions.DisableUWPApps = false;
+            CurrentOptions.DisableStartupTool = false;
+            CurrentOptions.DisableCleaner = false;
+            CurrentOptions.DisableIntegrator = false;
+            CurrentOptions.DisablePinger = false;
+            CurrentOptions.DisableDiagnostics = false;
+
+            CurrentOptions.AutoHealRuntimeFaults = true;
+            CurrentOptions.EnableHealthWatchdog = true;
+            CurrentOptions.AutoRepairCreateBackups = true;
+
+            CurrentOptions.LanguageCode = LanguageCode.EN;
+        }
+
+        static string BackupCorruptedSettingsFile()
+        {
+            try
+            {
+                if (!File.Exists(SettingsFile)) return null;
+                string backup = SettingsFile + ".corrupt." + DateTime.Now.ToString("yyyyMMddHHmmss") + ".bak";
+                File.Copy(SettingsFile, backup, true);
+                return backup;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         internal static void LoadSettings()
         {
-            if (!File.Exists(SettingsFile) || File.ReadAllText(SettingsFile).Contains("\"Color\":"))
+            LastConfigWasAutoRecovered = false;
+            LastRecoveredBackupPath = null;
+
+            string rawJson = null;
+            if (File.Exists(SettingsFile))
             {
-                // settings migration for new color picker
-                if (File.Exists(SettingsFile) && File.ReadAllText(SettingsFile).Contains("\"Color\":"))
+                try { rawJson = File.ReadAllText(SettingsFile); }
+                catch { rawJson = null; }
+            }
+
+            if (string.IsNullOrWhiteSpace(rawJson))
+            {
+                if (File.Exists(SettingsFile))
                 {
-                    Options tmpJson = JsonConvert.DeserializeObject<Options>(File.ReadAllText(SettingsFile));
+                    LastRecoveredBackupPath = BackupCorruptedSettingsFile();
+                    LastConfigWasAutoRecovered = true;
+                }
+                ResetToDefaults();
+                SaveSettings();
+            }
+            else if (rawJson.Contains("\"Color\":"))
+            {
+                try
+                {
+                    Options tmpJson = JsonConvert.DeserializeObject<Options>(rawJson);
+                    if (tmpJson == null) throw new InvalidDataException("Empty migrated settings.");
                     tmpJson.Theme = Color.FromArgb(153, 102, 204);
                     CurrentOptions = tmpJson;
                 }
-                else
+                catch (Exception ex)
                 {
-                    // DEFAULT OPTIONS
-                    CurrentOptions.Theme = Color.FromArgb(153, 102, 204);
-                    CurrentOptions.AppsFolder = string.Empty;
-                    CurrentOptions.EnableTray = false;
-                    CurrentOptions.AutoStart = false;
-                    CurrentOptions.InternalDNS = Constants.INTERNAL_DNS;
-                    CurrentOptions.UpdateOnLaunch = true;
-
-                    CurrentOptions.DisableIndicium = false;
-                    CurrentOptions.DisableAppsTool = false;
-                    CurrentOptions.DisableHostsEditor = false;
-                    CurrentOptions.DisableUWPApps = false;
-                    CurrentOptions.DisableStartupTool = false;
-                    CurrentOptions.DisableCleaner = false;
-                    CurrentOptions.DisableIntegrator = false;
-                    CurrentOptions.DisablePinger = false;
-
-                    //CurrentOptions.TelemetryClientID = Guid.NewGuid().ToString().ToUpperInvariant();
-                    //CurrentOptions.DisableOptimizerTelemetry = false;
-
-                    CurrentOptions.LanguageCode = LanguageCode.EN;
-
-                    CurrentOptions.EnablePerformanceTweaks = false;
-                    CurrentOptions.DisableNetworkThrottling = false;
-                    CurrentOptions.DisableSystemRestore = false;
-                    CurrentOptions.DisablePrintService = false;
-                    CurrentOptions.DisableMediaPlayerSharing = false;
-                    CurrentOptions.DisableErrorReporting = false;
-                    CurrentOptions.DisableHomeGroup = false;
-                    CurrentOptions.DisableSuperfetch = false;
-                    CurrentOptions.DisableTelemetryTasks = false;
-                    CurrentOptions.DisableDefenderTelemetry = false;
-                    CurrentOptions.DisableOffice2016Telemetry = false;
-                    CurrentOptions.DisableCompatibilityAssistant = false;
-                    CurrentOptions.DisableFaxService = false;
-                    CurrentOptions.DisableSmartScreen = false;
-                    CurrentOptions.DisableStickyKeys = false;
-                    CurrentOptions.EnableGamingMode = false;
-                    CurrentOptions.EnableLegacyVolumeSlider = false;
-                    CurrentOptions.DisableQuickAccessHistory = false;
-                    CurrentOptions.DisableStartMenuAds = false;
-                    CurrentOptions.UninstallOneDrive = false;
-                    CurrentOptions.DisableMyPeople = false;
-                    CurrentOptions.DisableAutomaticUpdates = false;
-                    CurrentOptions.ExcludeDrivers = false;
-                    CurrentOptions.DisableTelemetryServices = false;
-                    CurrentOptions.DisablePrivacyOptions = false;
-                    CurrentOptions.DisableCortana = false;
-                    CurrentOptions.DisableSensorServices = false;
-                    CurrentOptions.DisableWindowsInk = false;
-                    CurrentOptions.DisableSpellingTyping = false;
-                    CurrentOptions.DisableXboxLive = false;
-                    CurrentOptions.DisableGameBar = false;
-                    CurrentOptions.DisableInsiderService = false;
-                    CurrentOptions.DisableStoreUpdates = false;
-                    CurrentOptions.DisableCloudClipboard = false;
-                    CurrentOptions.EnableLongPaths = false;
-                    CurrentOptions.RemoveCastToDevice = false;
-                    CurrentOptions.DisableHibernation = false;
-                    CurrentOptions.DisableSMB1 = false;
-                    CurrentOptions.DisableSMB2 = false;
-                    CurrentOptions.DisableNTFSTimeStamp = false;
-                    CurrentOptions.DisableSearch = false;
-                    CurrentOptions.RestoreClassicPhotoViewer = false;
-
-                    CurrentOptions.DisableVisualStudioTelemetry = false;
-                    CurrentOptions.DisableFirefoxTemeletry = false;
-                    CurrentOptions.DisableChromeTelemetry = false;
-                    CurrentOptions.DisableNVIDIATelemetry = false;
-
-                    CurrentOptions.DisableEdgeDiscoverBar = false;
-                    CurrentOptions.DisableEdgeTelemetry = false;
-
-                    CurrentOptions.DisableOneDrive = false;
-
-                    CurrentOptions.TaskbarToLeft = false;
-                    CurrentOptions.DisableSnapAssist = false;
-                    CurrentOptions.DisableWidgets = false;
-                    CurrentOptions.DisableChat = false;
-                    CurrentOptions.ClassicMenu = false;
-                    CurrentOptions.DisableTPMCheck = false;
-                    CurrentOptions.CompactMode = false;
-                    CurrentOptions.DisableStickers = false;
-                    CurrentOptions.DisableVBS = false;
-                    CurrentOptions.DisableCoPilotAI = false;
-
-                    CurrentOptions.DisableHPET = false;
-                    CurrentOptions.EnableRegistryBackups = false;
-                    CurrentOptions.EnableLoginVerbose = false;
-
-                    CurrentOptions.RemoveMenusDelay = false;
-                    CurrentOptions.ShowAllTrayIcons = false;
-                    CurrentOptions.DisableModernStandby = false;
-                    CurrentOptions.EnableUtcTime = false;
-                    CurrentOptions.DisableNewsInterests = false;
-                    CurrentOptions.HideTaskbarSearch = false;
-                    CurrentOptions.HideTaskbarWeather = false;
-
+                    Logger.LogError("OptionsHelper.LoadSettings-Migration", ex.Message, ex.StackTrace);
+                    LastRecoveredBackupPath = BackupCorruptedSettingsFile();
+                    LastConfigWasAutoRecovered = true;
+                    ResetToDefaults();
                     SaveSettings();
                 }
             }
             else
             {
-                CurrentOptions = JsonConvert.DeserializeObject<Options>(File.ReadAllText(SettingsFile));
+                try
+                {
+                    Options loaded = JsonConvert.DeserializeObject<Options>(rawJson);
+                    if (loaded == null) throw new InvalidDataException("Deserialized Options was null.");
+                    CurrentOptions = loaded;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("OptionsHelper.LoadSettings-Recovery", ex.Message, ex.StackTrace);
+                    LastRecoveredBackupPath = BackupCorruptedSettingsFile();
+                    LastConfigWasAutoRecovered = true;
+                    ResetToDefaults();
+                    SaveSettings();
+                }
             }
 
             // prevent options from corruption
@@ -214,12 +226,10 @@ namespace Optimizer {
             {
                 CurrentOptions.Theme = Color.FromArgb(153, 102, 204);
             }
-            // generate random telemetry ID if not present
-            //if (string.IsNullOrEmpty(CurrentOptions.TelemetryClientID))
-            //{
-            //    CurrentOptions.TelemetryClientID = Guid.NewGuid().ToString().ToUpperInvariant();
-            //    SaveSettings();
-            //}
+            if (string.IsNullOrWhiteSpace(CurrentOptions.InternalDNS))
+            {
+                CurrentOptions.InternalDNS = Constants.INTERNAL_DNS;
+            }
 
             LoadTranslation();
         }

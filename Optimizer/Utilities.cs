@@ -5,14 +5,24 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Optimizer {
+    internal sealed class CommandResult {
+        internal int ExitCode { get; set; }
+        internal string StdOut { get; set; }
+        internal string StdErr { get; set; }
+        internal bool TimedOut { get; set; }
+        internal bool Succeeded { get { return !TimedOut && ExitCode == 0; } }
+    }
+
     internal static class Utilities {
         // DEPRECATED
         //internal readonly static string DefaultEdgeDownloadFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
@@ -73,12 +83,12 @@ namespace Optimizer {
 
         internal static string GetWindows10Build()
         {
-            return (string)Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion", "");
+            return (Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion", "") as string) ?? string.Empty;
         }
 
         internal static string GetOS()
         {
-            productName = (string)Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductName", "");
+            productName = (Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductName", "") as string) ?? string.Empty;
 
             if (productName.Contains("Windows 7"))
             {
@@ -90,9 +100,10 @@ namespace Optimizer {
             }
             if (productName.Contains("Windows 10"))
             {
-                buildNumber = (string)Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuild", "");
+                buildNumber = (Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuild", "0") as string) ?? "0";
 
-                if (Convert.ToInt32(buildNumber) >= 22000)
+                int parsedBuild;
+                if (int.TryParse(buildNumber, out parsedBuild) && parsedBuild >= 22000)
                 {
                     productName = productName.Replace("Windows 10", "Windows 11");
                     CurrentWindowsVersion = WindowsVersion.Windows11;
@@ -216,26 +227,26 @@ namespace Optimizer {
 
         internal static void ImportRegistryScript(string scriptFile)
         {
+            if (string.IsNullOrWhiteSpace(scriptFile) || !File.Exists(scriptFile)) return;
             string path = "\"" + scriptFile + "\"";
 
-            Process p = new Process();
             try
             {
-                p.StartInfo.FileName = "regedit.exe";
-                p.StartInfo.UseShellExecute = false;
-
-                p = Process.Start("regedit.exe", "/s " + path);
-
-                p.WaitForExit();
+                using (Process p = new Process())
+                {
+                    p.StartInfo.FileName = "regedit.exe";
+                    p.StartInfo.Arguments = "/s " + path;
+                    p.StartInfo.UseShellExecute = false;
+                    p.StartInfo.CreateNoWindow = true;
+                    if (p.Start())
+                    {
+                        p.WaitForExit(30000);
+                    }
+                }
             }
             catch (Exception ex)
             {
-                p.Dispose();
                 Logger.LogError("Utilities.ImportRegistryScript", ex.Message, ex.StackTrace);
-            }
-            finally
-            {
-                p.Dispose();
             }
         }
 
@@ -264,35 +275,64 @@ namespace Optimizer {
 
         internal static bool ServiceExists(string serviceName)
         {
-            return Array.Exists(ServiceController.GetServices(), (serviceController => serviceController.ServiceName.Equals(serviceName)));
+            if (string.IsNullOrWhiteSpace(serviceName)) return false;
+            ServiceController[] services = null;
+            try
+            {
+                services = ServiceController.GetServices();
+                return Array.Exists(services, sc => string.Equals(sc.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Utilities.ServiceExists", ex.Message, ex.StackTrace);
+                return false;
+            }
+            finally
+            {
+                if (services != null)
+                {
+                    foreach (ServiceController sc in services) sc.Dispose();
+                }
+            }
         }
 
         internal static void StopService(string serviceName)
         {
-            if (ServiceExists(serviceName))
+            if (!ServiceExists(serviceName)) return;
+            try
             {
-                ServiceController sc = new ServiceController(serviceName);
-                if (sc.CanStop)
+                using (ServiceController sc = new ServiceController(serviceName))
                 {
-                    sc.Stop();
+                    if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending && sc.CanStop)
+                    {
+                        sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Utilities.StopService", ex.Message, ex.StackTrace);
             }
         }
 
         internal static void StartService(string serviceName)
         {
-            if (ServiceExists(serviceName))
+            if (!ServiceExists(serviceName)) return;
+            try
             {
-                ServiceController sc = new ServiceController(serviceName);
-
-                try
+                using (ServiceController sc = new ServiceController(serviceName))
                 {
-                    sc.Start();
+                    if (sc.Status != ServiceControllerStatus.Running && sc.Status != ServiceControllerStatus.StartPending)
+                    {
+                        sc.Start();
+                        sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
+                    }
                 }
-                catch (Exception ex)
-                {
-                    Logger.LogError("Utilities.StartService", ex.Message, ex.StackTrace);
-                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Utilities.StartService", ex.Message, ex.StackTrace);
             }
         }
 
@@ -359,7 +399,13 @@ namespace Optimizer {
 
         internal static void RunCommand(string command)
         {
-            if (string.IsNullOrEmpty(command)) return;
+            RunCommandWithOutput(command, 60000);
+        }
+
+        internal static CommandResult RunCommandWithOutput(string command, int timeoutMs = 60000, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            CommandResult result = new CommandResult { ExitCode = -1, StdOut = string.Empty, StdErr = string.Empty };
+            if (string.IsNullOrWhiteSpace(command)) return result;
 
             using (Process p = new Process())
             {
@@ -367,18 +413,51 @@ namespace Optimizer {
                 p.StartInfo.FileName = "cmd.exe";
                 p.StartInfo.Arguments = "/C " + command;
                 p.StartInfo.CreateNoWindow = true;
+                p.StartInfo.UseShellExecute = false;
+                p.StartInfo.RedirectStandardOutput = true;
+                p.StartInfo.RedirectStandardError = true;
+
+                StringBuilder stdout = new StringBuilder();
+                StringBuilder stderr = new StringBuilder();
+
+                p.OutputDataReceived += (s, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
+                p.ErrorDataReceived += (s, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
 
                 try
                 {
-                    p.Start();
-                    p.WaitForExit();
-                    p.Close();
+                    if (!p.Start()) return result;
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+
+                    int elapsed = 0;
+                    const int slice = 200;
+                    while (!p.WaitForExit(slice))
+                    {
+                        elapsed += slice;
+                        if (cancellationToken.IsCancellationRequested || (timeoutMs > 0 && elapsed >= timeoutMs))
+                        {
+                            result.TimedOut = !cancellationToken.IsCancellationRequested;
+                            try { p.Kill(); } catch { }
+                            break;
+                        }
+                    }
+
+                    if (!result.TimedOut && !cancellationToken.IsCancellationRequested)
+                    {
+                        p.WaitForExit();
+                        result.ExitCode = p.ExitCode;
+                    }
+                    result.StdOut = stdout.ToString().Trim();
+                    result.StdErr = stderr.ToString().Trim();
                 }
                 catch (Exception ex)
                 {
+                    result.StdErr = ex.Message;
                     Logger.LogError("Utilities.RunCommand", ex.Message, ex.StackTrace);
                 }
             }
+
+            return result;
         }
 
         internal static void FindFile(string fileName)
@@ -393,39 +472,72 @@ namespace Optimizer {
 
         internal static string GetShortcutTargetFile(string shortcutFilename)
         {
-            string pathOnly = Path.GetDirectoryName(shortcutFilename);
-            string filenameOnly = Path.GetFileName(shortcutFilename);
+            if (string.IsNullOrWhiteSpace(shortcutFilename) || !File.Exists(shortcutFilename)) return string.Empty;
 
-            Shell32.Shell shell = new Shell32.Shell();
-            Shell32.Folder folder = shell.NameSpace(pathOnly);
-            Shell32.FolderItem folderItem = folder.ParseName(filenameOnly);
-
-            if (folderItem != null)
+            object shell = null;
+            object folder = null;
+            object folderItem = null;
+            object link = null;
+            try
             {
-                Shell32.ShellLinkObject link = (Shell32.ShellLinkObject)folderItem.GetLink;
-                return link.Path;
-            }
+                string pathOnly = Path.GetDirectoryName(shortcutFilename);
+                string filenameOnly = Path.GetFileName(shortcutFilename);
+                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType == null) return string.Empty;
 
-            return string.Empty;
+                shell = Activator.CreateInstance(shellType);
+                dynamic dShell = shell;
+                folder = dShell.NameSpace(pathOnly);
+                if (folder == null) return string.Empty;
+
+                dynamic dFolder = folder;
+                folderItem = dFolder.ParseName(filenameOnly);
+                if (folderItem == null) return string.Empty;
+
+                dynamic dItem = folderItem;
+                link = dItem.GetLink;
+                if (link == null) return string.Empty;
+
+                dynamic dLink = link;
+                return (dLink.Path as string) ?? string.Empty;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Utilities.GetShortcutTargetFile", ex.Message, ex.StackTrace);
+                return string.Empty;
+            }
+            finally
+            {
+                if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
+                if (folderItem != null && Marshal.IsComObject(folderItem)) Marshal.FinalReleaseComObject(folderItem);
+                if (folder != null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+                if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+            }
         }
 
         internal static void RestartExplorer()
         {
             const string explorer = "explorer.exe";
-            string explorerPath = string.Format("{0}\\{1}", Environment.GetEnvironmentVariable("WINDIR"), explorer);
+            string explorerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), explorer);
 
-            foreach (Process process in Process.GetProcesses())
+            Process[] explorers = Process.GetProcessesByName("explorer");
+            foreach (Process process in explorers)
             {
                 try
                 {
                     if (string.Compare(process.MainModule.FileName, explorerPath, StringComparison.OrdinalIgnoreCase) == 0)
                     {
                         process.Kill();
+                        process.WaitForExit(3000);
                     }
                 }
                 catch (Exception ex)
                 {
                     Logger.LogError("Utilities.RestartExplorer", ex.Message, ex.StackTrace);
+                }
+                finally
+                {
+                    process.Dispose();
                 }
             }
 
@@ -495,12 +607,31 @@ namespace Optimizer {
             Utilities.RunBatchFile(CoreHelper.ScriptsFolder + "GPEditEnablerInHome.bat");
         }
 
+        static string NormalizeSubKeyPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string p = path.Trim();
+            string[] prefixes = { "HKEY_LOCAL_MACHINE\\", "HKLM\\", "HKEY_CURRENT_USER\\", "HKCU\\", "HKEY_USERS\\", "HKU\\" };
+            foreach (string prefix in prefixes)
+            {
+                if (p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return p.Substring(prefix.Length);
+                }
+            }
+            return p;
+        }
+
         internal static void TryDeleteRegistryValue(bool localMachine, string path, string valueName)
         {
             try
             {
-                if (localMachine) Registry.LocalMachine.OpenSubKey(path, true).DeleteValue(valueName, false);
-                if (!localMachine) Registry.CurrentUser.OpenSubKey(path, true).DeleteValue(valueName, false);
+                string subPath = NormalizeSubKeyPath(path);
+                RegistryKey root = localMachine ? Registry.LocalMachine : Registry.CurrentUser;
+                using (RegistryKey key = root.OpenSubKey(subPath, true))
+                {
+                    if (key != null) key.DeleteValue(valueName, false);
+                }
             }
             catch { }
         }
@@ -509,7 +640,11 @@ namespace Optimizer {
         {
             try
             {
-                Registry.Users.OpenSubKey(path, true).DeleteValue(valueName, false);
+                string subPath = NormalizeSubKeyPath(path);
+                using (RegistryKey key = Registry.Users.OpenSubKey(subPath, true))
+                {
+                    if (key != null) key.DeleteValue(valueName, false);
+                }
             }
             catch { }
         }
@@ -609,6 +744,7 @@ namespace Optimizer {
                 RegistryRights.TakeOwnership | RegistryRights.ChangePermissions
             ))
             {
+                if (subKey == null) return;
                 RegistrySecurity accessRules = subKey.GetAccessControl();
                 SecurityIdentifier currentUser = RetrieveCurrentUserIdentifier();
                 accessRules.SetOwner(currentUser);
@@ -629,6 +765,7 @@ namespace Optimizer {
         {
             using (RegistryKey subKey = registryKey.OpenSubKeyWritable(subkeyName, RegistryRights.TakeOwnership))
             {
+                if (subKey == null) return;
                 RegistrySecurity accessRules = subKey.GetAccessControl();
                 accessRules.SetOwner(RetrieveCurrentUserIdentifier());
                 subKey.SetAccessControl(accessRules);
@@ -640,7 +777,8 @@ namespace Optimizer {
             string subkey = @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full\";
             int netRelease;
 
-            using (RegistryKey ndpKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32).OpenSubKey(subkey))
+            using (RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
+            using (RegistryKey ndpKey = baseKey.OpenSubKey(subkey))
             {
                 if (ndpKey != null && ndpKey.GetValue("Release") != null)
                 {
@@ -708,8 +846,8 @@ namespace Optimizer {
         {
             try
             {
-                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\Power\PowerSettings\54533251-82be-4824-96c1-47b60b740d00\0cc5b647-c1df-4637-891a-dec35c318583", "ValueMax", 0, RegistryValueKind.DWord);
-                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\Power\PowerSettings\54533251-82be-4824-96c1-47b60b740d00\0cc5b647-c1df-4637-891a-dec35c318583", "ValueMin", 0, RegistryValueKind.DWord);
+                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerSettings\54533251-82be-4824-96c1-47b60b740d00\0cc5b647-c1df-4637-891a-dec35c318583", "ValueMax", 0, RegistryValueKind.DWord);
+                Registry.SetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power\PowerSettings\54533251-82be-4824-96c1-47b60b740d00\0cc5b647-c1df-4637-891a-dec35c318583", "ValueMin", 0, RegistryValueKind.DWord);
             }
             catch (Exception ex)
             {
@@ -764,7 +902,7 @@ namespace Optimizer {
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", true))
                 {
-                    k.SetValue("Optimizer", Assembly.GetEntryAssembly().Location);
+                    if (k != null) k.SetValue("Optimizer", "\"" + Assembly.GetEntryAssembly().Location + "\"");
                 }
             }
             catch (Exception ex)
@@ -779,7 +917,7 @@ namespace Optimizer {
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", true))
                 {
-                    k.DeleteValue("Optimizer", false);
+                    if (k != null) k.DeleteValue("Optimizer", false);
                 }
             }
             catch (Exception ex)

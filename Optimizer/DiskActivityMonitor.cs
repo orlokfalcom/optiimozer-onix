@@ -37,6 +37,7 @@ namespace Optimizer {
         readonly List<ActivityEntry> _entries = new List<ActivityEntry>();
         readonly Timer _pump = new Timer { Interval = 250 };
         FileSystemWatcher _watcher;
+        bool _draining;
         volatile string[] _exclusions = new string[0];
         volatile bool _created = true, _modified = true, _deleted = true, _renamed = true;
 
@@ -91,24 +92,38 @@ namespace Optimizer {
             w.Renamed += (s, e) => { if (_renamed) Enqueue(ActivityKind.Renamed, e.FullPath, e.OldFullPath); };
             w.Error += (s, e) => Enqueue(new RawEvent { Error = e.GetException() ?? new IOException() });
 
+            try
+            {
+                w.EnableRaisingEvents = true;
+            }
+            catch
+            {
+                w.Dispose();
+                throw;
+            }
+
             WatchedPath = path;
             StartedAt = DateTime.Now;
             _watcher = w;
-            w.EnableRaisingEvents = true;
             _pump.Start();
         }
 
         internal void Stop()
         {
+            StopWatcherOnly();
+            Drain();
+        }
+
+        void StopWatcherOnly()
+        {
             FileSystemWatcher w = _watcher;
             _watcher = null;
             if (w != null)
             {
-                w.EnableRaisingEvents = false;
+                try { w.EnableRaisingEvents = false; } catch { }
                 w.Dispose();
             }
             _pump.Stop();
-            Drain();
         }
 
         internal void Clear()
@@ -164,47 +179,56 @@ namespace Optimizer {
 
         void Drain()
         {
-            bool changed = false, overflow = System.Threading.Interlocked.Exchange(ref _pendingDropped, 0) > 0, fault = false;
-            RawEvent ev;
-            // Bound both queued memory and the amount of work performed per UI tick.
-            for (int n = 0; n < MaxPendingEvents; n++)
+            if (_draining) return;
+            _draining = true;
+            try
             {
-                if (!_queue.TryDequeue(out ev)) break;
-                System.Threading.Interlocked.Decrement(ref _pendingCount);
-
-                if (ev.Error != null)
+                bool changed = false, overflow = System.Threading.Interlocked.Exchange(ref _pendingDropped, 0) > 0, fault = false;
+                RawEvent ev;
+                // Bound both queued memory and the amount of work performed per UI tick.
+                for (int n = 0; n < MaxPendingEvents; n++)
                 {
-                    if (ev.Error is InternalBufferOverflowException) overflow = true;
-                    else fault = true;
-                    continue;
+                    if (!_queue.TryDequeue(out ev)) break;
+                    System.Threading.Interlocked.Decrement(ref _pendingCount);
+
+                    if (ev.Error != null)
+                    {
+                        if (ev.Error is InternalBufferOverflowException) overflow = true;
+                        else fault = true;
+                        continue;
+                    }
+
+                    TotalEvents++;
+                    changed = true;
+                    string key = ((int)ev.Kind).ToString() + "|" + ev.Path;
+                    ActivityEntry entry;
+                    if (!_map.TryGetValue(key, out entry))
+                    {
+                        if (_entries.Count >= MaxEntries) { Dropped++; continue; }
+                        entry = new ActivityEntry { Path = ev.Path, Kind = ev.Kind };
+                        _map.Add(key, entry);
+                        _entries.Add(entry);
+                    }
+                    entry.Count++;
+                    entry.LastSeen = ev.Time;
+                    if (ev.OldPath != null) entry.OldPath = ev.OldPath;
                 }
 
-                TotalEvents++;
-                changed = true;
-                string key = ((int)ev.Kind).ToString() + "|" + ev.Path;
-                ActivityEntry entry;
-                if (!_map.TryGetValue(key, out entry))
+                if (fault && Running && !Directory.Exists(WatchedPath))
                 {
-                    if (_entries.Count >= MaxEntries) { Dropped++; continue; }
-                    entry = new ActivityEntry { Path = ev.Path, Kind = ev.Kind };
-                    _map.Add(key, entry);
-                    _entries.Add(entry);
+                    StopWatcherOnly();
+                    Faulted?.Invoke(this, EventArgs.Empty);
                 }
-                entry.Count++;
-                entry.LastSeen = ev.Time;
-                if (ev.OldPath != null) entry.OldPath = ev.OldPath;
+                else if (fault || overflow)
+                {
+                    Overflowed?.Invoke(this, EventArgs.Empty);
+                }
+                if (changed) Updated?.Invoke(this, EventArgs.Empty);
             }
-
-            if (fault && Running && !Directory.Exists(WatchedPath))
+            finally
             {
-                Stop();
-                Faulted?.Invoke(this, EventArgs.Empty);
+                _draining = false;
             }
-            else if (fault || overflow)
-            {
-                Overflowed?.Invoke(this, EventArgs.Empty);
-            }
-            if (changed) Updated?.Invoke(this, EventArgs.Empty);
         }
 
         public void Dispose()

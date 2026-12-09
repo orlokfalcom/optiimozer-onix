@@ -11,6 +11,11 @@ namespace Optimizer {
         internal static string NewLine = Environment.NewLine;
         internal static readonly string HostsFile = CleanHelper.System32Folder + "\\drivers\\etc\\hosts";
 
+        static string GetDnsCacheMessage()
+        {
+            return OptionsHelper.GetTranslation("dnsCacheM", "DNS Cache service or file permissions prevented updating the hosts file.");
+        }
+
         internal static void RestoreDefaultHosts()
         {
             try
@@ -20,7 +25,7 @@ namespace Optimizer {
             catch (Exception ex)
             {
                 Logger.LogError("HostsHelper.RestoreDefaultHosts", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(OptionsHelper.TranslationList("dnsCacheM").ToString(), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (!Program.SILENT_MODE) FluentMessageBox.Show(GetDnsCacheMessage(), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -40,7 +45,7 @@ namespace Optimizer {
                 Logger.LogError("HostsHelper.ReadHosts", ex.Message, ex.StackTrace);
             }
 
-            return sb.ToString().Split(Environment.NewLine.ToCharArray());
+            return sb.ToString().Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
             //return File.ReadAllLines(HostsFile);
         }
 
@@ -80,7 +85,7 @@ namespace Optimizer {
             catch (Exception ex)
             {
                 Logger.LogError("HostsHelper.SaveHosts", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(OptionsHelper.TranslationList("dnsCacheM").ToString(), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (!Program.SILENT_MODE) FluentMessageBox.Show(GetDnsCacheMessage(), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -88,14 +93,23 @@ namespace Optimizer {
         {
             List<string> entries = new List<string>();
 
-            //string[] lines = File.ReadAllLines(HostsFile);
             string[] lines = ReadHosts();
 
-            foreach (string line in lines)
+            foreach (string rawLine in lines)
             {
-                if (!line.StartsWith("#") && (!string.IsNullOrEmpty(line)))
+                if (string.IsNullOrWhiteSpace(rawLine)) continue;
+                string trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("#", StringComparison.Ordinal)) continue;
+
+                string normalized = Regex.Replace(trimmed, @"\s+", " ");
+                int spaceIdx = normalized.IndexOf(' ');
+                if (spaceIdx > 0)
                 {
-                    entries.Add(line.Replace(" ", " : "));
+                    entries.Add(normalized.Substring(0, spaceIdx) + " : " + normalized.Substring(spaceIdx + 1));
+                }
+                else
+                {
+                    entries.Add(normalized);
                 }
             }
 
@@ -107,12 +121,13 @@ namespace Optimizer {
             try
             {
                 string current = File.Exists(HostsFile) ? File.ReadAllText(HostsFile) : string.Empty;
-                WriteHostsTextAtomically(current + NewLine + entry);
+                string separator = current.Length == 0 || current.EndsWith("\n", StringComparison.Ordinal) ? string.Empty : NewLine;
+                WriteHostsTextAtomically(current + separator + entry + NewLine);
             }
             catch (Exception ex)
             {
                 Logger.LogError("HostsHelper.AddEntry", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(OptionsHelper.TranslationList("dnsCacheM").ToString(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (!Program.SILENT_MODE) FluentMessageBox.Show(GetDnsCacheMessage(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -125,7 +140,7 @@ namespace Optimizer {
             catch (Exception ex)
             {
                 Logger.LogError("HostsHelper.RemoveEntry", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(OptionsHelper.TranslationList("dnsCacheM").ToString(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (!Program.SILENT_MODE) FluentMessageBox.Show(GetDnsCacheMessage(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -163,7 +178,7 @@ namespace Optimizer {
             catch (Exception ex)
             {
                 Logger.LogError("HostsHelper.RemoveAllEntries", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(OptionsHelper.TranslationList("dnsCacheM").ToString(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (!Program.SILENT_MODE) FluentMessageBox.Show(GetDnsCacheMessage(), "DNS Cache is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
@@ -214,7 +229,9 @@ namespace Optimizer {
         static void WriteHostsAtomically(byte[] contents)
         {
             string directory = Path.GetDirectoryName(HostsFile);
+            if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
             string temporaryFile = Path.Combine(directory, ".hosts." + Guid.NewGuid().ToString("N") + ".tmp");
+            bool wasReadOnly = false;
             try
             {
                 using (FileStream stream = new FileStream(temporaryFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
@@ -224,13 +241,25 @@ namespace Optimizer {
                 }
 
                 if (File.Exists(HostsFile))
+                {
+                    FileInfo fi = new FileInfo(HostsFile);
+                    wasReadOnly = fi.IsReadOnly;
+                    if (wasReadOnly) fi.IsReadOnly = false;
                     File.Replace(temporaryFile, HostsFile, null);
+                    if (wasReadOnly) new FileInfo(HostsFile).IsReadOnly = true;
+                }
                 else
+                {
                     File.Move(temporaryFile, HostsFile);
+                }
             }
             finally
             {
-                if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
+                try
+                {
+                    if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
+                }
+                catch { }
             }
         }
 

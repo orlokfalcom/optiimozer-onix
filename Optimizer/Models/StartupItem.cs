@@ -99,18 +99,28 @@ namespace Optimizer {
 
         internal string SanitizePath(string s)
         {
-            s = s.Replace("\"", string.Empty);
-            int i;
+            if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+            s = s.Trim();
 
-            while (s.Contains("/"))
+            if (s.StartsWith("\"", StringComparison.Ordinal))
             {
-                i = s.LastIndexOf("/");
-                s = s.Substring(0, i);
+                int closing = s.IndexOf('"', 1);
+                if (closing > 1) return s.Substring(1, closing - 1).Trim();
             }
 
-            i = s.IndexOf(".exe");
-            s = s.Substring(0, i + 4);
+            s = s.Replace("\"", string.Empty);
+            string[] extensions = { ".exe", ".bat", ".cmd", ".vbs", ".msc", ".com", ".ps1" };
+            foreach (string ext in extensions)
+            {
+                int idx = s.IndexOf(ext, StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    return s.Substring(0, idx + ext.Length).Trim();
+                }
+            }
 
+            int slash = s.IndexOf(" /", StringComparison.Ordinal);
+            if (slash > 0) s = s.Substring(0, slash);
             return s.Trim();
         }
     }

@@ -182,5 +182,13 @@ namespace Optimizer {
         public bool? ObserverRenamed { get; set; }
         public bool? ObserverExclusionsEnabled { get; set; }
         public List<string> ObserverExclusions { get; set; }
+
+        /// <summary>
+        /// Failure Detection & Automatic Bug-Fixing Engine settings (null flags default to enabled)
+        /// </summary>
+        public bool? AutoHealRuntimeFaults { get; set; }
+        public bool? EnableHealthWatchdog { get; set; }
+        public bool? AutoRepairCreateBackups { get; set; }
+        public bool DisableDiagnostics { get; set; }
     }
 }
