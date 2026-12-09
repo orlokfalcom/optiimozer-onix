@@ -19,6 +19,9 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 </center>
 
 - Full multilingual support (24 languages available)
+- **Failure Detection & Automatic Bug-Fixing Engine (Auto-Repair)** with 18 deep system and application diagnostic probes
+- **Real-time Runtime Self-Healing & Background Health Watchdog** with automatic recovery of corrupted configs, missing scripts, and resource pressure
+- **Automatic Rollback Checkpoints** before applying repairs, plus Markdown & JSON diagnostic report export
 - Enhance system and network performance
 - Disable unnecessary Windows services
 - Turn off Windows telemetry, Cortana, and more
@@ -44,6 +47,19 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 - Add items to the desktop right-click menu
 - Define custom commands for the run dialog
 - Support silent runs using a template file
+- Silent diagnostics and automated repair via CLI (`/diagnose` and `/autofix`)
+
+<center>
+<h2> 🛠️ Failure Detection & Auto-Repair Engine</h2>
+</center>
+
+Optimizer includes an integrated **Failure Detection & Automatic Bug-Fixing Engine** designed to detect, diagnose, and automatically repair both Windows and Optimizer faults:
+
+- **18 Deep Diagnostic Probes**: Inspects Optimizer config & assets, runtime error logs, HKCU/HKLM policy lockouts, Windows Firewall profiles, IFEO executable hijacks & Winlogon shell integrity, System `PATH` variables (preserving `REG_EXPAND_SZ`), broken startup entries, critical Windows services & Print Spooler queues, Windows Update stack, `hosts` file integrity, dead/unreachable system proxies & DNS faults, stuck `PendingFileRenameOperations`, WMI repository consistency, Event Viewer crash/BSOD patterns, disk space / Temp & WER dumps, Explorer icon cache, and DISM/SFC component store health.
+- **One-Click & Selective Auto-Fix**: Fix all safe issues automatically or review root-cause evidence and apply targeted repairs.
+- **Automatic Rollback Checkpoints**: Snapshots affected Registry values and files before making changes so repairs can be reversed safely.
+- **Runtime Self-Healing & Watchdog**: Captures unhandled exceptions and logged errors, deduplicates incidents, applies safe runtime remediations automatically, and monitors RAM, GDI/USER handles, and config integrity in the background.
+- **Diagnostic Reports & CLI**: Export detailed Markdown (`.md`) or JSON (`.json`) health reports, or run headless via `Optimizer.exe /diagnose` and `Optimizer.exe /autofix`.
 
 <center>
 <h2> ⬇️ Downloads</h2> 

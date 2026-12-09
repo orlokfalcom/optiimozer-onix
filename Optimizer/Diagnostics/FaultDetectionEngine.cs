@@ -1291,15 +1291,16 @@ namespace Optimizer {
         // =====================================================================
         static void ProbeWmiRepository(List<FaultFinding> findings, CancellationToken ct)
         {
+            if (!Utilities.IsAdmin()) return;
             CommandResult res = Utilities.RunCommandWithOutput("winmgmt /verifyrepository", 20000, ct);
-            if (res.TimedOut) return;
+            if (res.TimedOut || res.ExitCode == 5) return;
 
             string combined = (res.StdOut + " " + res.StdErr).ToLowerInvariant();
+            if (combined.Contains("access is denied") || combined.Contains("acesso negado")) return;
+
             bool inconsistent = res.ExitCode != 0
                 || combined.Contains("inconsistent")
-                || combined.Contains("inconsistente")
-                || combined.Contains("error")
-                || combined.Contains("failed");
+                || combined.Contains("inconsistente");
 
             if (inconsistent)
             {
@@ -1584,9 +1585,10 @@ namespace Optimizer {
         // =====================================================================
         static void ProbeComponentStoreHealth(List<FaultFinding> findings, CancellationToken ct)
         {
+            if (!Utilities.IsAdmin()) return;
             // Fast non-invasive check using DISM /CheckHealth (reads existing CBS corruption flags in ~1-2s)
             CommandResult res = Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /CheckHealth", 25000, ct);
-            if (res.TimedOut) return;
+            if (res.TimedOut || res.ExitCode == 740) return;
 
             string text = (res.StdOut + " " + res.StdErr).ToLowerInvariant();
             bool repairable = text.Contains("repairable") || text.Contains("reparável") || text.Contains("corrupt") || text.Contains("corrompid");
