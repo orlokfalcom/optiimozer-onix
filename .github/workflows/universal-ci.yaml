@@ -1,0 +1,55 @@
+name: Optimizer Universal Multi-OS CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  universal-c99:
+    name: Universal C99 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & Test POSIX (Linux/macOS)
+        if: runner.os != 'Windows'
+        working-directory: universal
+        run: |
+          sh ./build.sh
+          ./optimizer-uni capabilities --json
+          ./optimizer-uni hardware --json
+          ./optimizer-uni autofix --dry-run --fast --json
+          ./optimizer-uni apply ../templates/template-universal.json --dry-run --json
+
+      - name: Build & Test Windows MSVC (Native + Bare C99)
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: universal
+        run: |
+          call build.bat
+          optimizer-uni.exe --version
+          optimizer-uni.exe info --json
+          optimizer-uni.exe capabilities --json
+          optimizer-uni.exe hardware --json
+          optimizer-uni.exe diagnose --fast --parallel=4 --json
+          optimizer-uni.exe autofix --dry-run --fast --json
+          optimizer-uni.exe apply ..\templates\template-universal.json --dry-run --json
+          optimizer-uni-bare.exe info --json
+          optimizer-uni-bare.exe diagnose --fast --json
+
+  desktop-windows:
+    name: Optimizer Desktop (.NET Framework 4.8)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build Debug & Release
+        run: |
+          msbuild Optimizer.sln /p:Configuration=Debug /m /v:minimal
+          msbuild Optimizer.sln /p:Configuration=Release /m /v:minimal

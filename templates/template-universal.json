@@ -1,0 +1,40 @@
+{
+  "SchemaVersion": 2,
+  "Target": {
+    "OsFamily": "Any"
+  },
+  "DryRun": true,
+  "Diagnostics": {
+    "RunScan": true,
+    "FastMode": false,
+    "MaxParallelism": 4,
+    "AutoFixSafe": true,
+    "ExportPath": "optimizer-universal-report.json"
+  },
+  "Hosts": {
+    "Add": [
+      {
+        "IpAddress": "127.0.0.1",
+        "Domain": "dev.local"
+      }
+    ],
+    "Block": [
+      "telemetry.example.invalid"
+    ],
+    "Remove": []
+  },
+  "Dns": {
+    "FlushCache": true,
+    "Provider": "Cloudflare"
+  },
+  "Services": [
+    {
+      "Name": "Dnscache",
+      "Action": "restart"
+    }
+  ],
+  "Sysctl": {
+    "net.ipv4.tcp_syncookies": "1",
+    "vm.swappiness": "10"
+  }
+}

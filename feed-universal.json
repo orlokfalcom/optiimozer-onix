@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "description": "Optimizer Universal Multi-OS Package Catalog",
+  "managers": [
+    "winget",
+    "choco",
+    "apt",
+    "dnf",
+    "pacman",
+    "flatpak",
+    "apk",
+    "brew",
+    "pkg",
+    "pkg_add",
+    "pkgman"
+  ],
+  "apps": [
+    {
+      "id": "firefox",
+      "name": "Mozilla Firefox",
+      "category": "Browsers",
+      "packages": {
+        "winget": "Mozilla.Firefox",
+        "choco": "firefox",
+        "apt": "firefox",
+        "dnf": "firefox",
+        "pacman": "firefox",
+        "flatpak": "org.mozilla.firefox",
+        "apk": "firefox",
+        "brew": "--cask firefox",
+        "pkg": "firefox",
+        "pkg_add": "firefox",
+        "pkgman": "firefox"
+      }
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "category": "Development",
+      "packages": {
+        "winget": "Git.Git",
+        "choco": "git",
+        "apt": "git",
+        "dnf": "git",
+        "pacman": "git",
+        "apk": "git",
+        "brew": "git",
+        "pkg": "git",
+        "pkg_add": "git",
+        "pkgman": "git"
+      }
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "category": "Development",
+      "packages": {
+        "winget": "Microsoft.VisualStudioCode",
+        "choco": "vscode",
+        "apt": "code",
+        "dnf": "code",
+        "pacman": "code",
+        "flatpak": "com.visualstudio.code",
+        "brew": "--cask visual-studio-code",
+        "pkg": "vscode"
+      }
+    },
+    {
+      "id": "7zip",
+      "name": "7-Zip / p7zip",
+      "category": "Utilities",
+      "packages": {
+        "winget": "7zip.7zip",
+        "choco": "7zip",
+        "apt": "7zip",
+        "dnf": "p7zip",
+        "pacman": "7zip",
+        "apk": "7zip",
+        "brew": "sevenzip",
+        "pkg": "7-zip",
+        "pkg_add": "p7zip",
+        "pkgman": "p7zip"
+      }
+    },
+    {
+      "id": "vlc",
+      "name": "VLC Media Player",
+      "category": "Media",
+      "packages": {
+        "winget": "VideoLAN.VLC",
+        "choco": "vlc",
+        "apt": "vlc",
+        "dnf": "vlc",
+        "pacman": "vlc",
+        "flatpak": "org.videolan.VLC",
+        "apk": "vlc",
+        "brew": "--cask vlc",
+        "pkg": "vlc",
+        "pkg_add": "vlc",
+        "pkgman": "vlc"
+      }
+    },
+    {
+      "id": "keepassxc",
+      "name": "KeePassXC",
+      "category": "Security",
+      "packages": {
+        "winget": "KeePassXCTeam.KeePassXC",
+        "choco": "keepassxc",
+        "apt": "keepassxc",
+        "dnf": "keepassxc",
+        "pacman": "keepassxc",
+        "flatpak": "org.keepassxc.KeePassXC",
+        "apk": "keepassxc",
+        "brew": "--cask keepassxc",
+        "pkg": "keepassxc",
+        "pkg_add": "keepassxc",
+        "pkgman": "keepassxc"
+      }
+    },
+    {
+      "id": "htop",
+      "name": "htop System Monitor",
+      "category": "Diagnostics",
+      "packages": {
+        "apt": "htop",
+        "dnf": "htop",
+        "pacman": "htop",
+        "apk": "htop",
+        "brew": "htop",
+        "pkg": "htop",
+        "pkg_add": "htop",
+        "pkgman": "htop"
+      }
+    },
+    {
+      "id": "curl",
+      "name": "cURL",
+      "category": "Networking",
+      "packages": {
+        "winget": "cURL.cURL",
+        "choco": "curl",
+        "apt": "curl",
+        "dnf": "curl",
+        "pacman": "curl",
+        "apk": "curl",
+        "brew": "curl",
+        "pkg": "curl",
+        "pkg_add": "curl",
+        "pkgman": "curl"
+      }
+    },
+    {
+      "id": "wireshark",
+      "name": "Wireshark",
+      "category": "Networking",
+      "packages": {
+        "winget": "WiresharkFoundation.Wireshark",
+        "choco": "wireshark",
+        "apt": "wireshark",
+        "dnf": "wireshark",
+        "pacman": "wireshark-qt",
+        "flatpak": "org.wireshark.Wireshark",
+        "brew": "--cask wireshark",
+        "pkg": "wireshark",
+        "pkg_add": "wireshark"
+      }
+    }
+  ]
+}

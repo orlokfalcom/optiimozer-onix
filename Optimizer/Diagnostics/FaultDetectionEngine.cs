@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -16,89 +17,241 @@ using System.Threading.Tasks;
 
 namespace Optimizer {
     /// <summary>
-    /// Deep Failure Detection & Automatic Bug-Fixing Engine.
-    /// Executes pluggable diagnostic probes across Optimizer internals, Windows policies,
-    /// critical services, network/DNS stack, shell/registry integrity, WMI, event logs, and storage.
+    /// High-efficiency Parallel Multi-OS Failure Detection & Automatic Bug-Fixing Engine.
+    /// Schedules heavy probes first with bounded SemaphoreSlim concurrency, gates OS-specific probes
+    /// via PlatformCapabilities, records per-probe duration telemetry, deduplicates findings,
+    /// and supports --fast, --parallel=N, and --dry-run simulation modes.
     /// </summary>
     internal static class FaultDetectionEngine {
         sealed class ProbeDescriptor {
+            internal string Id;
             internal string Name;
+            internal PlatformCapabilities RequiredCapabilities;
+            internal bool Heavy;
             internal Action<List<FaultFinding>, CancellationToken> Run;
         }
 
+        // Heavy probes are listed/scheduled first to maximize I/O overlap across workers.
         static readonly ProbeDescriptor[] Probes = new[]
         {
-            new ProbeDescriptor { Name = "Optimizer Configuration Integrity", Run = ProbeAppConfigIntegrity },
-            new ProbeDescriptor { Name = "Core Scripts & Assets Integrity", Run = ProbeCoreAssetsIntegrity },
-            new ProbeDescriptor { Name = "Optimizer Runtime Error Log Analysis", Run = ProbeErrorLogAnalysis },
-            new ProbeDescriptor { Name = "Windows Policy Lockouts (HKCU & HKLM)", Run = ProbeRegistryLockouts },
-            new ProbeDescriptor { Name = "Windows Firewall Profile Status", Run = ProbeFirewallHealth },
-            new ProbeDescriptor { Name = "IFEO Hijacks & Explorer Shell Integrity", Run = ProbeIfeoAndShell },
-            new ProbeDescriptor { Name = "System PATH Environment Integrity", Run = ProbeSystemPathIntegrity },
-            new ProbeDescriptor { Name = "Broken Startup Entries", Run = ProbeBrokenStartupEntries },
-            new ProbeDescriptor { Name = "Critical Windows Services Health", Run = ProbeCriticalServices },
-            new ProbeDescriptor { Name = "Windows Update Stack Health", Run = ProbeWindowsUpdateHealth },
-            new ProbeDescriptor { Name = "Hosts File Integrity & Permissions", Run = ProbeHostsFileIntegrity },
-            new ProbeDescriptor { Name = "DNS, Proxy & Network Stack Faults", Run = ProbeNetworkAndProxy },
-            new ProbeDescriptor { Name = "Pending File Rename Operations Lock", Run = ProbePendingFileRenames },
-            new ProbeDescriptor { Name = "WMI Repository Consistency", Run = ProbeWmiRepository },
-            new ProbeDescriptor { Name = "Windows Event Log Crash Patterns", Run = ProbeWindowsCrashEvents },
-            new ProbeDescriptor { Name = "System Drive, Temp & WER Dump Health", Run = ProbeStorageAndTemp },
-            new ProbeDescriptor { Name = "Explorer Icon Cache Health", Run = ProbeIconCacheHealth },
-            new ProbeDescriptor { Name = "Windows Component Store (DISM/SFC)", Run = ProbeComponentStoreHealth }
+            // Heavy probes (skipped in --fast mode)
+            new ProbeDescriptor { Id = "WIN_DISM", Name = "Windows Component Store (DISM/SFC)", RequiredCapabilities = PlatformCapabilities.WindowsDismSfc, Heavy = true, Run = ProbeComponentStoreHealth },
+            new ProbeDescriptor { Id = "WIN_WMI", Name = "WMI Repository Consistency", RequiredCapabilities = PlatformCapabilities.WindowsWmi, Heavy = true, Run = ProbeWmiRepository },
+            new ProbeDescriptor { Id = "WIN_EVENTLOG", Name = "Windows Event Log Crash Patterns", RequiredCapabilities = PlatformCapabilities.WindowsEventLog, Heavy = true, Run = ProbeWindowsCrashEvents },
+            new ProbeDescriptor { Id = "POSIX_PKG", Name = "POSIX Package Manager Health", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.PackageManagement, Heavy = true, Run = ProbePosixPackageManager },
+            new ProbeDescriptor { Id = "UNI_STORAGE_TEMP", Name = "Disk Space, RAM & Temp/WER Health", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = true, Run = ProbeStorageRamAndTemp },
+            new ProbeDescriptor { Id = "UNI_DNS_NET", Name = "DNS Resolution, Latency & Network Stack", RequiredCapabilities = PlatformCapabilities.NetworkSockets | PlatformCapabilities.DnsResolution, Heavy = true, Run = ProbeNetworkDnsAndProxy },
+
+            // Fast universal probes
+            new ProbeDescriptor { Id = "APP_CONFIG", Name = "Optimizer Configuration Integrity", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeAppConfigIntegrity },
+            new ProbeDescriptor { Id = "APP_ASSETS", Name = "Core Scripts & Assets Integrity", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeCoreAssetsIntegrity },
+            new ProbeDescriptor { Id = "APP_LOG", Name = "Optimizer Runtime Error Log Analysis", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeErrorLogAnalysis },
+            new ProbeDescriptor { Id = "UNI_PROC_HEALTH", Name = "Process Memory & Handle/FD Pressure", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeProcessPressure },
+            new ProbeDescriptor { Id = "UNI_HOSTS", Name = "Hosts File Token & Permission Integrity", RequiredCapabilities = PlatformCapabilities.HostsFile, Heavy = false, Run = ProbeHostsFileIntegrity },
+            new ProbeDescriptor { Id = "UNI_PATH", Name = "Environment PATH Hygiene & Security", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeEnvironmentPathIntegrity },
+
+            // Fast POSIX probes (Linux / macOS / BSD / UNIX)
+            new ProbeDescriptor { Id = "POSIX_SERVICES", Name = "POSIX Failed Units & Services", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbePosixFailedServices },
+            new ProbeDescriptor { Id = "POSIX_RESOLV", Name = "POSIX /etc/resolv.conf Integrity", RequiredCapabilities = PlatformCapabilities.PosixResolvConf, Heavy = false, Run = ProbePosixResolvConf },
+            new ProbeDescriptor { Id = "POSIX_INODES", Name = "POSIX Filesystem Inode Exhaustion", RequiredCapabilities = PlatformCapabilities.PosixInodes, Heavy = false, Run = ProbePosixInodes },
+            new ProbeDescriptor { Id = "POSIX_PERMS", Name = "POSIX Critical File Permissions Audit", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixWorldWritableFiles },
+
+            // Fast Windows probes
+            new ProbeDescriptor { Id = "WIN_POLICIES", Name = "Windows Policy Lockouts (HKCU & HKLM)", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryLockouts },
+            new ProbeDescriptor { Id = "WIN_FIREWALL", Name = "Windows Firewall Profile Status", RequiredCapabilities = PlatformCapabilities.WindowsFirewall, Heavy = false, Run = ProbeFirewallHealth },
+            new ProbeDescriptor { Id = "WIN_IFEO_SHELL", Name = "IFEO Hijacks & Explorer Shell Integrity", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeIfeoAndShell },
+            new ProbeDescriptor { Id = "WIN_STARTUP", Name = "Broken Startup Entries", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.StartupManagement, Heavy = false, Run = ProbeBrokenStartupEntries },
+            new ProbeDescriptor { Id = "WIN_SERVICES", Name = "Critical Windows Services & Spooler", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeCriticalServices },
+            new ProbeDescriptor { Id = "WIN_UPDATE", Name = "Windows Update Stack Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeWindowsUpdateHealth },
+            new ProbeDescriptor { Id = "WIN_PFRO", Name = "Pending File Rename Operations Lock", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbePendingFileRenames },
+            new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeIconCacheHealth }
         };
 
-        internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
         {
-            return Task.Run(() => ScanAll(progress, cancellationToken), cancellationToken);
+            return Task.Run(() => ScanAll(progress, cancellationToken, options), cancellationToken);
         }
 
-        internal static DiagnosticReport ScanAll(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static DiagnosticReport ScanAll(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
         {
-            Stopwatch sw = Stopwatch.StartNew();
-            List<FaultFinding> findings = new List<FaultFinding>();
+            DiagnosticScanOptions opts = options ?? DiagnosticScanOptions.Default;
+            int workers = opts.MaxParallelism > 0
+                ? Math.Max(1, Math.Min(16, opts.MaxParallelism))
+                : Math.Min(8, Math.Max(2, Environment.ProcessorCount));
 
-            for (int i = 0; i < Probes.Length; i++)
+            PlatformInfo platform = PlatformManager.Current;
+            Stopwatch totalSw = Stopwatch.StartNew();
+
+            ConcurrentBag<FaultFinding> rawFindings = new ConcurrentBag<FaultFinding>();
+            ConcurrentBag<ProbeExecutionSummary> summaries = new ConcurrentBag<ProbeExecutionSummary>();
+
+            // Schedule heavy probes first for optimal parallel overlap
+            List<ProbeDescriptor> orderedProbes = Probes
+                .OrderByDescending(p => p.Heavy)
+                .ToList();
+
+            int completed = 0;
+            int total = orderedProbes.Count;
+
+            using (SemaphoreSlim gate = new SemaphoreSlim(workers, workers))
             {
-                if (cancellationToken.IsCancellationRequested) break;
-                ProbeDescriptor probe = Probes[i];
-                progress?.Report(new DiagnosticProgress
+                List<Task> tasks = new List<Task>(total);
+                foreach (ProbeDescriptor probe in orderedProbes)
                 {
-                    CurrentStep = i + 1,
-                    TotalSteps = Probes.Length,
-                    CurrentProbe = probe.Name,
-                    StatusMessage = string.Format("Scanning ({0}/{1}): {2}", i + 1, Probes.Length, probe.Name)
-                });
+                    ProbeDescriptor current = probe;
+                    tasks.Add(Task.Run(async () =>
+                    {
+                        if (cancellationToken.IsCancellationRequested) return;
+
+                        if (current.Heavy && opts.FastMode)
+                        {
+                            summaries.Add(new ProbeExecutionSummary
+                            {
+                                ProbeId = current.Id,
+                                ProbeName = current.Name,
+                                Heavy = true,
+                                Skipped = true,
+                                SkipReason = "Skipped in --fast mode"
+                            });
+                            int step = Interlocked.Increment(ref completed);
+                            progress?.Report(new DiagnosticProgress
+                            {
+                                CurrentStep = step,
+                                TotalSteps = total,
+                                CurrentProbe = current.Name,
+                                StatusMessage = string.Format("Scanning ({0}/{1}): {2} [skipped: fast mode]", step, total, current.Name)
+                            });
+                            return;
+                        }
+
+                        if (!platform.HasCapability(current.RequiredCapabilities))
+                        {
+                            summaries.Add(new ProbeExecutionSummary
+                            {
+                                ProbeId = current.Id,
+                                ProbeName = current.Name,
+                                Heavy = current.Heavy,
+                                Skipped = true,
+                                SkipReason = "Unsupported on " + platform.Family
+                            });
+                            int step = Interlocked.Increment(ref completed);
+                            progress?.Report(new DiagnosticProgress
+                            {
+                                CurrentStep = step,
+                                TotalSteps = total,
+                                CurrentProbe = current.Name,
+                                StatusMessage = string.Format("Scanning ({0}/{1}): {2} [n/a on {3}]", step, total, current.Name, platform.Family)
+                            });
+                            return;
+                        }
+
+                        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        Stopwatch probeSw = Stopwatch.StartNew();
+                        List<FaultFinding> localFindings = new List<FaultFinding>();
+                        string errorMsg = null;
+                        try
+                        {
+                            if (!cancellationToken.IsCancellationRequested)
+                            {
+                                current.Run(localFindings, cancellationToken);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            errorMsg = "Cancelled";
+                        }
+                        catch (Exception ex)
+                        {
+                            errorMsg = ex.Message;
+                            Logger.LogError("FaultDetectionEngine." + current.Id, ex.Message, ex.StackTrace);
+                            SelfHealingEngine.CaptureException("FaultDetectionEngine." + current.Id, ex);
+                        }
+                        finally
+                        {
+                            probeSw.Stop();
+                            gate.Release();
+                        }
+
+                        foreach (FaultFinding f in localFindings) rawFindings.Add(f);
+
+                        summaries.Add(new ProbeExecutionSummary
+                        {
+                            ProbeId = current.Id,
+                            ProbeName = current.Name,
+                            Heavy = current.Heavy,
+                            Skipped = false,
+                            DurationMs = probeSw.ElapsedMilliseconds,
+                            FindingsCount = localFindings.Count,
+                            Error = errorMsg
+                        });
+
+                        int done = Interlocked.Increment(ref completed);
+                        progress?.Report(new DiagnosticProgress
+                        {
+                            CurrentStep = done,
+                            TotalSteps = total,
+                            CurrentProbe = current.Name,
+                            StatusMessage = string.Format("Scanning ({0}/{1}): {2} ({3} ms)", done, total, current.Name, probeSw.ElapsedMilliseconds)
+                        });
+                    }, cancellationToken));
+                }
 
                 try
                 {
-                    probe.Run(findings, cancellationToken);
+                    Task.WaitAll(tasks.ToArray());
                 }
-                catch (OperationCanceledException)
+                catch (AggregateException agg)
                 {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Logger.LogError("FaultDetectionEngine." + probe.Name, ex.Message, ex.StackTrace);
-                    SelfHealingEngine.CaptureException("FaultDetectionEngine." + probe.Name, ex);
+                    if (!agg.InnerExceptions.All(e => e is OperationCanceledException || e is TaskCanceledException))
+                    {
+                        foreach (Exception ex in agg.InnerExceptions)
+                        {
+                            if (!(ex is OperationCanceledException))
+                                Logger.LogError("FaultDetectionEngine.ScanAll", ex.Message, ex.StackTrace);
+                        }
+                    }
                 }
             }
 
-            sw.Stop();
-            return BuildReport(findings, sw.ElapsedMilliseconds);
+            totalSw.Stop();
+            List<FaultFinding> deduplicated = DeduplicateFindings(rawFindings);
+            DiagnosticReport report = BuildReport(deduplicated, totalSw.ElapsedMilliseconds);
+            report.FastMode = opts.FastMode;
+            report.DryRun = opts.DryRun;
+            report.WorkerCount = workers;
+            report.ProbeTimings = summaries.OrderByDescending(s => s.DurationMs).ToList();
+            return report;
         }
 
-        internal static Task<FixOutcome> FixFindingAsync(FaultFinding finding, CancellationToken cancellationToken = default(CancellationToken))
+        static List<FaultFinding> DeduplicateFindings(IEnumerable<FaultFinding> findings)
         {
-            return Task.Run(() => FixFinding(finding, cancellationToken), cancellationToken);
+            Dictionary<string, FaultFinding> unique = new Dictionary<string, FaultFinding>(StringComparer.OrdinalIgnoreCase);
+            foreach (FaultFinding f in findings ?? Enumerable.Empty<FaultFinding>())
+            {
+                if (f == null) continue;
+                string key = (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty);
+                if (!unique.ContainsKey(key)) unique[key] = f;
+            }
+            return unique.Values.ToList();
         }
 
-        internal static FixOutcome FixFinding(FaultFinding finding, CancellationToken cancellationToken = default(CancellationToken))
+        internal static Task<FixOutcome> FixFindingAsync(FaultFinding finding, CancellationToken cancellationToken = default(CancellationToken), bool dryRun = false)
+        {
+            return Task.Run(() => FixFinding(finding, cancellationToken, dryRun), cancellationToken);
+        }
+
+        internal static FixOutcome FixFinding(FaultFinding finding, CancellationToken cancellationToken = default(CancellationToken), bool dryRun = false)
         {
             if (finding == null) return FixOutcome.Fail("No finding selected.");
             if (finding.FixAction == null) return FixOutcome.Fail("This item requires manual inspection.");
             if (finding.Status == FaultStatus.Fixed) return FixOutcome.Ok("Already fixed.");
+
+            if (dryRun)
+            {
+                finding.Status = FaultStatus.Simulated;
+                finding.FixResultMessage = "[DRY-RUN] Would apply: " + finding.RecommendedAction;
+                return FixOutcome.DryRunOk("Would apply: " + finding.RecommendedAction);
+            }
 
             finding.Status = FaultStatus.Fixing;
             try
@@ -136,7 +289,7 @@ namespace Optimizer {
             }
         }
 
-        internal static Task<int> AutoFixAllSafeAsync(IEnumerable<FaultFinding> findings, IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static Task<int> AutoFixAllSafeAsync(IEnumerable<FaultFinding> findings, IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), bool dryRun = false)
         {
             return Task.Run(() =>
             {
@@ -154,10 +307,10 @@ namespace Optimizer {
                         CurrentStep = i + 1,
                         TotalSteps = targets.Count,
                         CurrentProbe = item.Title,
-                        StatusMessage = string.Format("Auto-fixing ({0}/{1}): {2}", i + 1, targets.Count, item.Title)
+                        StatusMessage = string.Format("{0} ({1}/{2}): {3}", dryRun ? "Simulating" : "Auto-fixing", i + 1, targets.Count, item.Title)
                     });
 
-                    FixOutcome outcome = FixFinding(item, cancellationToken);
+                    FixOutcome outcome = FixFinding(item, cancellationToken, dryRun);
                     if (outcome.Succeeded) fixedCount++;
                 }
                 return fixedCount;
@@ -189,11 +342,13 @@ namespace Optimizer {
                 .ThenBy(f => f.Category)
                 .ToList();
 
+            PlatformInfo platform = PlatformManager.Current;
             return new DiagnosticReport
             {
                 GeneratedAt = DateTime.Now,
                 OptimizerVersion = Program.GetCurrentVersionTostring(),
-                OsDetails = Utilities.GetWindowsDetails(),
+                OsDetails = platform.OsVersion,
+                PlatformFamily = platform.Family.ToString(),
                 HealthScore = CalculateHealthScore(ordered),
                 ScanDurationMs = durationMs,
                 CriticalCount = ordered.Count(f => f.Severity == FaultSeverity.Critical && f.Status != FaultStatus.Fixed),
@@ -211,16 +366,17 @@ namespace Optimizer {
 
             if (targetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                File.WriteAllText(targetPath, JsonConvert.SerializeObject(report, Formatting.Indented), new UTF8Encoding(false));
+                RollbackManager.WriteFileAtomically(targetPath, new UTF8Encoding(false).GetBytes(JsonConvert.SerializeObject(report, Formatting.Indented)));
                 return targetPath;
             }
 
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("# Optimizer Failure Detection & Auto-Repair Report");
+            sb.AppendLine("# Optimizer Universal Failure Detection & Auto-Repair Report");
             sb.AppendLine();
             sb.AppendLine("- **Generated:** " + report.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
             sb.AppendLine("- **Optimizer Version:** " + report.OptimizerVersion);
-            sb.AppendLine("- **OS:** " + report.OsDetails);
+            sb.AppendLine("- **Platform:** " + report.PlatformFamily + " — " + report.OsDetails);
+            sb.AppendLine("- **Mode:** " + (report.FastMode ? "Fast" : "Full") + (report.DryRun ? " (Dry-Run)" : string.Empty) + " | Workers: " + Math.Max(1, report.WorkerCount));
             sb.AppendLine("- **Health Score:** " + report.HealthScore + "/100");
             sb.AppendLine("- **Scan Duration:** " + report.ScanDurationMs + " ms");
             sb.AppendLine("- **Summary:** " + report.CriticalCount + " critical, " + report.WarningCount + " warning, " + report.InfoCount + " info, " + report.FixedCount + " fixed");
@@ -246,6 +402,19 @@ namespace Optimizer {
                 }
             }
 
+            if (report.ProbeTimings != null && report.ProbeTimings.Count > 0)
+            {
+                sb.AppendLine("## Probe Execution Telemetry");
+                sb.AppendLine("| Probe | Status | Duration (ms) | Findings |");
+                sb.AppendLine("| --- | --- | ---: | ---: |");
+                foreach (ProbeExecutionSummary p in report.ProbeTimings)
+                {
+                    string status = p.Skipped ? ("Skipped (" + p.SkipReason + ")") : (string.IsNullOrEmpty(p.Error) ? "OK" : "Error: " + p.Error);
+                    sb.AppendLine(string.Format("| {0} | {1} | {2} | {3} |", p.ProbeName, status, p.DurationMs, p.FindingsCount));
+                }
+                sb.AppendLine();
+            }
+
             sb.AppendLine("## Runtime Self-Healing Incidents");
             if (report.RuntimeIncidents.Count == 0)
             {
@@ -265,7 +434,7 @@ namespace Optimizer {
                 }
             }
 
-            File.WriteAllText(targetPath, sb.ToString(), new UTF8Encoding(false));
+            RollbackManager.WriteFileAtomically(targetPath, new UTF8Encoding(false).GetBytes(sb.ToString()));
             return targetPath;
         }
 
@@ -301,7 +470,7 @@ namespace Optimizer {
         }
 
         // =====================================================================
-        // PROBE 1: Optimizer Configuration Integrity
+        // UNIVERSAL PROBES
         // =====================================================================
         static void ProbeAppConfigIntegrity(List<FaultFinding> findings, CancellationToken ct)
         {
@@ -364,38 +533,39 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 2: Core Scripts & Assets Integrity
-        // =====================================================================
         static void ProbeCoreAssetsIntegrity(List<FaultFinding> findings, CancellationToken ct)
         {
-            string[] expectedFolders =
+            List<string> expectedFolders = new List<string>
             {
                 CoreHelper.CoreFolder,
-                CoreHelper.ReadyMadeMenusFolder,
-                CoreHelper.ScriptsFolder,
-                CoreHelper.ExtractedIconsFolder,
-                CoreHelper.FavIconsFolder,
-                CoreHelper.StartupItemsBackupFolder,
                 CoreHelper.RepairBackupsFolder
             };
+            List<string> expectedScripts = new List<string>();
 
-            string[] expectedScripts =
+            if (PlatformManager.IsWindows)
             {
-                "DisableOfficeTelemetryTasks.bat",
-                "DisableOfficeTelemetryTasks.reg",
-                "EnableOfficeTelemetryTasks.bat",
-                "EnableOfficeTelemetryTasks.reg",
-                "DisableTelemetryTasks.bat",
-                "EnableTelemetryTasks.bat",
-                "DisableXboxTasks.bat",
-                "EnableXboxTasks.bat",
-                "OneDrive_Uninstaller.cmd",
-                "GPEditEnablerInHome.bat",
-                "AddOpenWithCMD.reg",
-                "RestoreClassicPhotoViewer.reg",
-                "DisableClassicPhotoViewer.reg"
-            };
+                expectedFolders.Add(CoreHelper.ReadyMadeMenusFolder);
+                expectedFolders.Add(CoreHelper.ScriptsFolder);
+                expectedFolders.Add(CoreHelper.ExtractedIconsFolder);
+                expectedFolders.Add(CoreHelper.FavIconsFolder);
+                expectedFolders.Add(CoreHelper.StartupItemsBackupFolder);
+                expectedScripts.AddRange(new[]
+                {
+                    "DisableOfficeTelemetryTasks.bat",
+                    "DisableOfficeTelemetryTasks.reg",
+                    "EnableOfficeTelemetryTasks.bat",
+                    "EnableOfficeTelemetryTasks.reg",
+                    "DisableTelemetryTasks.bat",
+                    "EnableTelemetryTasks.bat",
+                    "DisableXboxTasks.bat",
+                    "EnableXboxTasks.bat",
+                    "OneDrive_Uninstaller.cmd",
+                    "GPEditEnablerInHome.bat",
+                    "AddOpenWithCMD.reg",
+                    "RestoreClassicPhotoViewer.reg",
+                    "DisableClassicPhotoViewer.reg"
+                });
+            }
 
             List<string> missing = new List<string>();
             foreach (string folder in expectedFolders)
@@ -416,7 +586,7 @@ namespace Optimizer {
                     FaultSeverity.Warning,
                     FixSafety.SafeAuto,
                     string.Format("Missing or empty Optimizer runtime assets ({0})", missing.Count),
-                    "Some deployed helper scripts or folders required by tweaks are absent or empty.",
+                    "Some deployed helper scripts or folders required by Optimizer are absent or empty.",
                     "Antivirus quarantine, external cleanup tool, or incomplete initialization.",
                     string.Join(", ", missing.Take(8)) + (missing.Count > 8 ? " ..." : string.Empty),
                     "Re-deploy embedded scripts and required directories automatically.",
@@ -436,9 +606,6 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 3: Optimizer Error Log Analysis
-        // =====================================================================
         static void ProbeErrorLogAnalysis(List<FaultFinding> findings, CancellationToken ct)
         {
             if (!File.Exists(Logger.ErrorLogFile)) return;
@@ -498,8 +665,697 @@ namespace Optimizer {
             }
         }
 
+        static void ProbeProcessPressure(List<FaultFinding> findings, CancellationToken ct)
+        {
+            ProcessHandleMetrics m = PlatformManager.Adapter.GetProcessHandleMetrics();
+            bool highMem = m.WorkingSetMb > 400;
+            bool highHandles = PlatformManager.IsWindows ? (m.GdiHandles > 1500 || m.UserHandles > 1500) : (m.OpenHandlesOrFds > 768);
+            if (!highMem && !highHandles) return;
+
+            findings.Add(CreateFinding(
+                "UNI_PROCESS_PRESSURE",
+                FaultCategory.AppRuntime,
+                FaultSeverity.Warning,
+                FixSafety.SafeAuto,
+                string.Format("Elevated Optimizer resource usage (RAM: {0} MB, Handles/FDs: {1})", m.WorkingSetMb, PlatformManager.IsWindows ? m.GdiHandles : m.OpenHandlesOrFds),
+                "The Optimizer process is holding an elevated amount of memory or OS handles.",
+                "Extended runtime session or retained managed/GDI objects.",
+                string.Format("WorkingSet={0}MB, Handles/FDs={1}, GDI={2}, USER={3}, Threads={4}", m.WorkingSetMb, m.OpenHandlesOrFds, m.GdiHandles, m.UserHandles, m.ThreadCount),
+                "Force a full garbage collection and finalizer pass to reclaim unused memory and handles.",
+                token =>
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    ProcessHandleMetrics after = PlatformManager.Adapter.GetProcessHandleMetrics();
+                    return FixOutcome.Ok(string.Format("Reclaimed resources (RAM now {0} MB).", after.WorkingSetMb));
+                }));
+        }
+
+        static void ProbeHostsFileIntegrity(List<FaultFinding> findings, CancellationToken ct)
+        {
+            string hostsPath = PlatformManager.Current.HostsFilePath;
+            if (!File.Exists(hostsPath))
+            {
+                findings.Add(CreateFinding(
+                    "NET_HOSTS_MISSING",
+                    FaultCategory.NetworkStack,
+                    FaultSeverity.Warning,
+                    FixSafety.SafeAuto,
+                    "System hosts file is missing",
+                    "The hosts file does not exist at " + hostsPath + ".",
+                    "Accidental deletion or security software cleanup.",
+                    hostsPath,
+                    "Restore the default hosts file.",
+                    token =>
+                    {
+                        HostsHelper.RestoreDefaultHosts();
+                        return FixOutcome.Ok("Restored default hosts file at " + hostsPath + ".");
+                    }));
+                return;
+            }
+
+            try
+            {
+                string[] lines = File.ReadAllLines(hostsPath);
+                List<string> malformed = new List<string>();
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (!IsValidHostsLine(lines[i]))
+                    {
+                        malformed.Add(string.Format("Line {0}: {1}", i + 1, lines[i].Trim()));
+                    }
+                }
+
+                if (malformed.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_HOSTS_MALFORMED",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Warning,
+                        FixSafety.SafeAuto,
+                        string.Format("Hosts file contains {0} malformed entry(ies)", malformed.Count),
+                        "Invalid lines in the hosts file can cause DNS resolution anomalies or break Hosts Editor parsing.",
+                        "Corrupted manual edit or bad blocklist import.",
+                        string.Join("; ", malformed.Take(4)),
+                        "Back up hosts once and comment out malformed lines safely.",
+                        token =>
+                        {
+                            // Single rollback snapshot (no duplicate backup)
+                            RollbackSnapshot snap = RollbackManager.BeginSnapshot("NET_HOSTS_MALFORMED", "Sanitize malformed hosts lines");
+                            RollbackManager.CaptureFile(snap, hostsPath);
+                            string[] currentLines = File.ReadAllLines(hostsPath);
+                            for (int i = 0; i < currentLines.Length; i++)
+                            {
+                                if (!IsValidHostsLine(currentLines[i]))
+                                {
+                                    currentLines[i] = "# [Auto-Fixed malformed line] " + currentLines[i];
+                                }
+                            }
+                            HostsHelper.SaveHosts(currentLines);
+                            string rbId = RollbackManager.CommitSnapshot(snap);
+                            return FixOutcome.Ok(string.Format("Commented out {0} malformed hosts line(s).", malformed.Count), rbId);
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static bool IsValidHostsLine(string rawLine)
+        {
+            if (string.IsNullOrWhiteSpace(rawLine)) return true;
+            string trimmed = rawLine.Trim();
+            if (trimmed.StartsWith("#", StringComparison.Ordinal)) return true;
+
+            int commentIdx = trimmed.IndexOf('#');
+            string body = commentIdx >= 0 ? trimmed.Substring(0, commentIdx).Trim() : trimmed;
+            if (body.Length == 0) return true;
+
+            string[] tokens = Regex.Split(body, @"\s+");
+            if (tokens.Length < 2) return false;
+            IPAddress ip;
+            if (!IPAddress.TryParse(tokens[0], out ip)) return false;
+
+            for (int i = 1; i < tokens.Length; i++)
+            {
+                if (!Regex.IsMatch(tokens[i], @"^[A-Za-z0-9\.\-_]+$")) return false;
+            }
+            return true;
+        }
+
+        static void ProbeEnvironmentPathIntegrity(List<FaultFinding> findings, CancellationToken ct)
+        {
+            PlatformInfo info = PlatformManager.Current;
+            char sep = info.PathSeparator;
+            const string envSubKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+            string rawPath;
+            if (PlatformManager.IsWindows && PlatformManager.HasCapability(PlatformCapabilities.Registry))
+            {
+                rawPath = null;
+                try
+                {
+                    using (RegistryKey key = Registry.LocalMachine.OpenSubKey(envSubKey, false))
+                    {
+                        if (key != null) rawPath = key.GetValue("Path", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    }
+                }
+                catch { rawPath = Environment.GetEnvironmentVariable("PATH"); }
+            }
+            else
+            {
+                rawPath = Environment.GetEnvironmentVariable("PATH");
+            }
+
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+
+            string[] parts = rawPath.Split(new[] { sep }, StringSplitOptions.RemoveEmptyEntries);
+            HashSet<string> seen = new HashSet<string>(info.PathComparer);
+            List<string> duplicates = new List<string>();
+            List<string> missingDirs = new List<string>();
+            List<string> insecureEntries = new List<string>();
+            List<string> cleaned = new List<string>();
+
+            foreach (string rawSegment in parts)
+            {
+                string seg = rawSegment.Trim();
+                if (seg.Length == 0) continue;
+
+                if (seg == "." || seg == "./" || seg == ".\\")
+                {
+                    insecureEntries.Add(seg);
+                    continue;
+                }
+
+                string expanded = PlatformManager.IsWindows
+                    ? Environment.ExpandEnvironmentVariables(seg).Trim('"')
+                    : seg.Trim('"');
+
+                if (!seen.Add(expanded))
+                {
+                    duplicates.Add(seg);
+                    continue;
+                }
+
+                bool hasUnexpandedVar = expanded.Contains("%") || expanded.Contains("$");
+                bool isAbsolute = PlatformManager.IsWindows
+                    ? (expanded.Length >= 3 && char.IsLetter(expanded[0]) && expanded[1] == ':' && (expanded[2] == '\\' || expanded[2] == '/'))
+                    : expanded.StartsWith("/", StringComparison.Ordinal);
+
+                if (!hasUnexpandedVar && isAbsolute && !Directory.Exists(expanded))
+                {
+                    missingDirs.Add(seg);
+                    continue;
+                }
+
+                cleaned.Add(seg);
+            }
+
+            if (insecureEntries.Count > 0)
+            {
+                findings.Add(CreateFinding(
+                    "ENV_PATH_INSECURE_DOT",
+                    FaultCategory.RegistryAndShell,
+                    FaultSeverity.Critical,
+                    PlatformManager.IsWindows ? FixSafety.SafeAuto : FixSafety.ManualGuided,
+                    "Insecure current-directory ('.') entry found in PATH",
+                    "Having '.' in PATH allows binary hijacking from untrusted working directories.",
+                    "Unsafe manual shell profile or system PATH customization.",
+                    "Found insecure relative entry: " + string.Join(", ", insecureEntries),
+                    PlatformManager.IsWindows
+                        ? "Remove '.' from System PATH and back up the original value."
+                        : "Remove '.' from your shell profile (~/.profile, ~/.bashrc, /etc/profile).",
+                    PlatformManager.IsWindows ? (Func<CancellationToken, FixOutcome>)(token =>
+                    {
+                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("ENV_PATH_INSECURE_DOT", "Remove insecure '.' from PATH");
+                        RollbackManager.CaptureRegistryValue(snap, true, envSubKey, "Path");
+                        IntegratorHelper.UpdatePathSystemVariables(cleaned.ToArray());
+                        IntegratorHelper.ApplyPathSystemVariables();
+                        string rbId = RollbackManager.CommitSnapshot(snap);
+                        return FixOutcome.Ok("Removed insecure '.' entry from System PATH.", rbId);
+                    }) : null));
+            }
+
+            if (duplicates.Count > 0 || missingDirs.Count > 0)
+            {
+                findings.Add(CreateFinding(
+                    "ENV_PATH_CORRUPT",
+                    FaultCategory.RegistryAndShell,
+                    FaultSeverity.Warning,
+                    PlatformManager.IsWindows ? FixSafety.SafeAuto : FixSafety.ManualGuided,
+                    string.Format("System PATH contains {0} duplicate(s) and {1} dead folder(s)", duplicates.Count, missingDirs.Count),
+                    "Invalid or duplicated entries in PATH slow down command resolution and can break CLI tools.",
+                    "Uninstalled software leaving stale paths or repeated installer appends.",
+                    "Examples: " + string.Join("; ", missingDirs.Concat(duplicates).Take(5)),
+                    PlatformManager.IsWindows
+                        ? "Clean dead/duplicate PATH entries while preserving %SystemRoot% variables and saving a rollback backup."
+                        : "Remove dead/duplicate entries from your shell configuration files.",
+                    PlatformManager.IsWindows ? (Func<CancellationToken, FixOutcome>)(token =>
+                    {
+                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("ENV_PATH_CORRUPT", "System PATH cleanup");
+                        RollbackManager.CaptureRegistryValue(snap, true, envSubKey, "Path");
+                        IntegratorHelper.UpdatePathSystemVariables(cleaned.ToArray());
+                        IntegratorHelper.ApplyPathSystemVariables();
+                        string rbId = RollbackManager.CommitSnapshot(snap);
+                        return FixOutcome.Ok(string.Format("Cleaned System PATH (removed {0} duplicate(s) and {1} missing path(s)).", duplicates.Count, missingDirs.Count), rbId);
+                    }) : null));
+            }
+        }
+
+        static void ProbeStorageRamAndTemp(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // 1. Low disk space on OS drive / root volume
+            try
+            {
+                string rootPath = PlatformManager.IsWindows
+                    ? Path.GetPathRoot(CleanHelper.OSDriveWindows)
+                    : "/";
+                if (!string.IsNullOrEmpty(rootPath))
+                {
+                    DriveInfo drive = new DriveInfo(rootPath);
+                    if (drive.IsReady)
+                    {
+                        double freeGb = drive.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                        double freePct = drive.TotalSize > 0 ? (drive.AvailableFreeSpace * 100.0 / drive.TotalSize) : 100.0;
+                        if (freeGb < 10.0 || freePct < 8.0)
+                        {
+                            findings.Add(CreateFinding(
+                                "DISK_LOW_SPACE",
+                                FaultCategory.StorageAndCache,
+                                freeGb < 4.0 ? FaultSeverity.Critical : FaultSeverity.Warning,
+                                FixSafety.SafeAuto,
+                                string.Format("Low free disk space on {0} ({1:0.0} GB remaining)", rootPath, freeGb),
+                                "Low free space on the system volume causes update failures, crashes, and severe slowdown.",
+                                "Accumulated temporary files, crash dumps, or large caches.",
+                                string.Format("{0} has {1:0.0} GB free ({2:0.0}%)", rootPath, freeGb, freePct),
+                                "Automatically clean safe temporary files and crash report archives.",
+                                token =>
+                                {
+                                    int count = CleanWerAndTemp(includeTemp: true);
+                                    return FixOutcome.Ok(string.Format("Cleaned {0} temporary/WER file(s) to reclaim disk space.", count));
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 2. System RAM pressure
+            try
+            {
+                MemoryPressureInfo mem = PlatformManager.Adapter.GetMemoryPressure();
+                if (mem != null && mem.TotalMemoryBytes > 0 && mem.UsedPercent >= 90.0)
+                {
+                    double availGb = mem.AvailableMemoryBytes / (1024.0 * 1024.0 * 1024.0);
+                    findings.Add(CreateFinding(
+                        "UNI_RAM_PRESSURE",
+                        FaultCategory.StorageAndCache,
+                        mem.UsedPercent >= 96.0 ? FaultSeverity.Critical : FaultSeverity.Warning,
+                        FixSafety.SafeAuto,
+                        string.Format("High system memory pressure ({0:0}% RAM in use)", mem.UsedPercent),
+                        "Available physical memory is critically low, increasing paging and risking OOM kills.",
+                        "Memory-heavy applications or leaked background processes.",
+                        string.Format("Available RAM: {0:0.00} GB / {1:0.00} GB", availGb, mem.TotalMemoryBytes / (1024.0 * 1024.0 * 1024.0)),
+                        "Trim Optimizer managed memory and inspect memory-heavy background apps.",
+                        token =>
+                        {
+                            GC.Collect();
+                            GC.WaitForPendingFinalizers();
+                            GC.Collect();
+                            return FixOutcome.Ok("Triggered managed GC sweep to reduce Optimizer memory footprint.");
+                        }));
+                }
+            }
+            catch { }
+
+            // 3. Bloated Temp + WER folders (> 500 MB)
+            try
+            {
+                long tempBytes = (long)CleanHelper.CalculateSize(PlatformManager.Current.TempDirectory).Bytes;
+                long werBytes = 0;
+                if (PlatformManager.IsWindows)
+                {
+                    werBytes = (long)CleanHelper.CalculateSize(Path.Combine(CleanHelper.ProgramData, "Microsoft", "Windows", "WER", "ReportArchive")).Bytes
+                        + (long)CleanHelper.CalculateSize(Path.Combine(CleanHelper.ProfileAppDataLocal, "Microsoft", "Windows", "WER", "ReportArchive")).Bytes;
+                }
+                long total = tempBytes + werBytes;
+
+                if (total > 500L * 1024L * 1024L)
+                {
+                    findings.Add(CreateFinding(
+                        "DISK_TEMP_BLOAT",
+                        FaultCategory.StorageAndCache,
+                        FaultSeverity.Info,
+                        FixSafety.SafeAuto,
+                        string.Format("Temporary & crash report folders are bloated ({0})", ByteSize.FromBytes(total)),
+                        "Over 500 MB of temporary and error reporting files have accumulated.",
+                        "Unfinished installers, app caches, and historical crash dumps.",
+                        string.Format("Temp: {0}, WER: {1}", ByteSize.FromBytes(tempBytes), ByteSize.FromBytes(werBytes)),
+                        "Safely delete unlocked files in Temp and crash report archives.",
+                        token =>
+                        {
+                            int count = CleanWerAndTemp(includeTemp: true);
+                            return FixOutcome.Ok(string.Format("Removed {0} temporary/WER file(s).", count));
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeNetworkDnsAndProxy(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // Windows proxy check (gated by Registry capability)
+            if (PlatformManager.HasCapability(PlatformCapabilities.Registry))
+            {
+                const string inetKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+                try
+                {
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(inetKey, false))
+                    {
+                        object enabledObj = key == null ? null : key.GetValue("ProxyEnable");
+                        string proxyServer = key == null ? null : key.GetValue("ProxyServer") as string;
+                        if (enabledObj is int && (int)enabledObj == 1 && !string.IsNullOrWhiteSpace(proxyServer))
+                        {
+                            if (!TestProxyReachable(proxyServer))
+                            {
+                                findings.Add(CreateFinding(
+                                    "NET_DEAD_PROXY",
+                                    FaultCategory.NetworkStack,
+                                    FaultSeverity.Critical,
+                                    FixSafety.SafeAuto,
+                                    "Unreachable Windows system proxy is enabled",
+                                    "Internet Settings routes traffic through a proxy server that is not responding, breaking browsers and apps.",
+                                    "Crashed VPN/proxy client, Fiddler/Charles leftover, or adware hijack.",
+                                    "ProxyServer = " + proxyServer + " (connection refused / timed out)",
+                                    "Back up proxy settings and disable the broken system proxy.",
+                                    token =>
+                                    {
+                                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("NET_DEAD_PROXY", "Disable unreachable system proxy");
+                                        RollbackManager.CaptureRegistryValue(snap, false, inetKey, "ProxyEnable");
+                                        RollbackManager.CaptureRegistryValue(snap, false, inetKey, "ProxyServer");
+                                        using (RegistryKey wKey = Registry.CurrentUser.OpenSubKey(inetKey, true))
+                                        {
+                                            if (wKey != null) wKey.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                                        }
+                                        string rbId = RollbackManager.CommitSnapshot(snap);
+                                        return FixOutcome.Ok("Disabled unreachable proxy (" + proxyServer + ").", rbId);
+                                    }));
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // Universal DNS resolution & real latency check
+            try
+            {
+                NetworkInterface[] active = PingerHelper.GetActiveNetworkAdapters();
+                if (active != null && active.Length > 0)
+                {
+                    Stopwatch dnsSw = Stopwatch.StartNew();
+                    bool dnsOk = false;
+                    try
+                    {
+                        IPAddress[] resolved = Dns.GetHostAddresses("one.one.one.one");
+                        dnsOk = resolved != null && resolved.Length > 0;
+                    }
+                    catch { dnsOk = false; }
+                    dnsSw.Stop();
+
+                    if (!dnsOk)
+                    {
+                        if (PingerHelper.IsInternetAvailable())
+                        {
+                            findings.Add(CreateFinding(
+                                "NET_DNS_RESOLUTION_BROKEN",
+                                FaultCategory.NetworkStack,
+                                FaultSeverity.Critical,
+                                FixSafety.SafeAuto,
+                                "DNS name resolution failed while raw IP connectivity works",
+                                "Internet IP packets succeed, but domain names fail to resolve.",
+                                "Corrupted DNS cache, misconfigured DNS server, or stalled DNS Client.",
+                                "Ping to " + (OptionsHelper.CurrentOptions.InternalDNS ?? Constants.INTERNAL_DNS) + " succeeded, DNS lookup failed.",
+                                "Flush the OS DNS cache automatically.",
+                                token =>
+                                {
+                                    bool ok = PlatformManager.Adapter.FlushDnsCache(token);
+                                    return ok
+                                        ? FixOutcome.Ok("Flushed OS DNS cache successfully.")
+                                        : FixOutcome.Fail("DNS cache flush command did not succeed.");
+                                }));
+                        }
+                    }
+                    else if (dnsSw.ElapsedMilliseconds > 1500)
+                    {
+                        findings.Add(CreateFinding(
+                            "NET_DNS_HIGH_LATENCY",
+                            FaultCategory.NetworkStack,
+                            FaultSeverity.Warning,
+                            FixSafety.SafeAuto,
+                            string.Format("High DNS resolution latency detected ({0} ms)", dnsSw.ElapsedMilliseconds),
+                            "Domain lookups are taking over 1.5 seconds, slowing down web browsing and app connections.",
+                            "Stale resolver cache or slow upstream ISP DNS server.",
+                            "Lookup of one.one.one.one took " + dnsSw.ElapsedMilliseconds + " ms",
+                            "Flush the OS DNS cache to clear stale negative entries.",
+                            token =>
+                            {
+                                bool ok = PlatformManager.Adapter.FlushDnsCache(token);
+                                return ok
+                                    ? FixOutcome.Ok("Flushed DNS cache.")
+                                    : FixOutcome.Fail("Unable to flush DNS cache.");
+                            }));
+                    }
+                }
+            }
+            catch { }
+        }
+
         // =====================================================================
-        // PROBE 4: Windows Policy Lockouts (HKCU & HKLM)
+        // POSIX PROBES (Linux / macOS / BSD / UNIX)
+        // =====================================================================
+        static void ProbePosixFailedServices(List<FaultFinding> findings, CancellationToken ct)
+        {
+            List<string> failed = PlatformManager.Adapter.GetFailedServices(ct).ToList();
+            if (failed.Count == 0) return;
+
+            findings.Add(CreateFinding(
+                "POSIX_FAILED_SERVICES",
+                FaultCategory.PosixSystem,
+                FaultSeverity.Warning,
+                FixSafety.Moderate,
+                string.Format("Failed system service unit(s) detected ({0})", failed.Count),
+                "One or more system daemons reported a failed state under " + PlatformManager.Current.InitSystem + ".",
+                "Daemon crash, missing dependency, or misconfigured unit file.",
+                string.Join(", ", failed.Take(8)),
+                "Attempt to restart failed units via " + PlatformManager.Current.InitSystem + ".",
+                token =>
+                {
+                    int restarted = 0;
+                    foreach (string unit in failed)
+                    {
+                        string cleanName = unit.Split(' ')[0];
+                        if (PlatformManager.Adapter.RestartService(cleanName, token)) restarted++;
+                    }
+                    return restarted > 0
+                        ? FixOutcome.Ok(string.Format("Restarted {0} of {1} failed service(s).", restarted, failed.Count))
+                        : FixOutcome.Fail("Could not restart failed units; inspect system journal/logs.");
+                }));
+        }
+
+        static void ProbePosixResolvConf(List<FaultFinding> findings, CancellationToken ct)
+        {
+            const string resolv = "/etc/resolv.conf";
+            if (!File.Exists(resolv))
+            {
+                findings.Add(CreateFinding(
+                    "POSIX_RESOLV_MISSING",
+                    FaultCategory.PosixSystem,
+                    FaultSeverity.Critical,
+                    FixSafety.ManualGuided,
+                    "/etc/resolv.conf is missing",
+                    "DNS resolution on POSIX systems requires a valid /etc/resolv.conf file.",
+                    "Broken symlink to systemd-resolved or misconfigured network manager.",
+                    resolv,
+                    "Verify systemd-resolved/NetworkManager or recreate /etc/resolv.conf with valid nameserver entries.",
+                    null));
+                return;
+            }
+
+            try
+            {
+                bool hasNameserver = File.ReadLines(resolv)
+                    .Select(l => l.Trim())
+                    .Any(l => !l.StartsWith("#", StringComparison.Ordinal) && l.StartsWith("nameserver ", StringComparison.OrdinalIgnoreCase));
+
+                if (!hasNameserver)
+                {
+                    findings.Add(CreateFinding(
+                        "POSIX_RESOLV_NO_NAMESERVER",
+                        FaultCategory.PosixSystem,
+                        FaultSeverity.Critical,
+                        FixSafety.Moderate,
+                        "/etc/resolv.conf has no active nameserver entries",
+                        "No uncommented 'nameserver' directive was found in /etc/resolv.conf.",
+                        "DHCP/NetworkManager failed to populate DNS servers.",
+                        resolv,
+                        "Back up /etc/resolv.conf and append Cloudflare 1.1.1.1 fallback nameserver.",
+                        token =>
+                        {
+                            RollbackSnapshot snap = RollbackManager.BeginSnapshot("POSIX_RESOLV_NO_NAMESERVER", "Add fallback nameserver to resolv.conf");
+                            RollbackManager.CaptureFile(snap, resolv);
+                            string existing = File.ReadAllText(resolv);
+                            string updated = existing + "\n# Added by Optimizer Auto-Repair\nnameserver 1.1.1.1\n";
+                            RollbackManager.WriteFileAtomically(resolv, new UTF8Encoding(false).GetBytes(updated));
+                            string rbId = RollbackManager.CommitSnapshot(snap);
+                            return FixOutcome.Ok("Added fallback nameserver 1.1.1.1 to /etc/resolv.conf.", rbId);
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePosixInodes(List<FaultFinding> findings, CancellationToken ct)
+        {
+            CommandResult res = PlatformManager.Adapter.RunShellCommand("df -Pi", 10000, ct);
+            if (!res.Succeeded || string.IsNullOrWhiteSpace(res.StdOut)) return;
+
+            List<string> highMounts = new List<string>();
+            foreach (string line in res.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Skip(1))
+            {
+                string[] cols = Regex.Split(line.Trim(), @"\s+");
+                if (cols.Length < 6) continue;
+                string pctToken = cols[4].TrimEnd('%');
+                int pct;
+                if (int.TryParse(pctToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out pct) && pct >= 90)
+                {
+                    highMounts.Add(cols[5] + " (" + pct + "% inodes used)");
+                }
+            }
+
+            if (highMounts.Count > 0)
+            {
+                findings.Add(CreateFinding(
+                    "POSIX_INODE_EXHAUSTION",
+                    FaultCategory.PosixSystem,
+                    FaultSeverity.Critical,
+                    FixSafety.SafeAuto,
+                    string.Format("High filesystem inode utilization detected on {0} mount(s)", highMounts.Count),
+                    "Running out of inodes prevents creating new files even when disk space appears free.",
+                    "Millions of tiny stale files in /tmp, mail spool, or container/cache directories.",
+                    string.Join(", ", highMounts),
+                    "Clean unlocked temporary files in Temp directory.",
+                    token =>
+                    {
+                        int count = CleanWerAndTemp(includeTemp: true);
+                        return FixOutcome.Ok(string.Format("Removed {0} temporary file(s) to free inodes.", count));
+                    }));
+            }
+        }
+
+        static void ProbePosixPackageManager(List<FaultFinding> findings, CancellationToken ct)
+        {
+            string pm = PlatformManager.Current.PackageManager;
+            CommandResult res = null;
+            string fixCmd = null;
+
+            if (pm == "apt-get")
+            {
+                res = PlatformManager.Adapter.RunShellCommand("dpkg --audit", 20000, ct);
+                if (res.Succeeded && !string.IsNullOrWhiteSpace(res.StdOut)) fixCmd = "dpkg --configure -a";
+                else return;
+            }
+            else if (pm == "pacman")
+            {
+                if (File.Exists("/var/lib/pacman/db.lck"))
+                {
+                    findings.Add(CreateFinding(
+                        "POSIX_PKG_LOCKED",
+                        FaultCategory.PosixSystem,
+                        FaultSeverity.Warning,
+                        FixSafety.Moderate,
+                        "Stale pacman database lock detected (/var/lib/pacman/db.lck)",
+                        "A leftover pacman lock file blocks all package updates and installations.",
+                        "Interrupted pacman transaction.",
+                        "/var/lib/pacman/db.lck",
+                        "Verify pacman is not running and remove the stale db.lck file.",
+                        token =>
+                        {
+                            CommandResult pg = PlatformManager.Adapter.RunShellCommand("pgrep -x pacman", 5000, token);
+                            if (pg.Succeeded && !string.IsNullOrWhiteSpace(pg.StdOut))
+                                return FixOutcome.Fail("pacman is currently running; refusing to remove lock.");
+                            File.Delete("/var/lib/pacman/db.lck");
+                            return FixOutcome.Ok("Removed stale /var/lib/pacman/db.lck.");
+                        }));
+                }
+                return;
+            }
+            else if (pm == "brew")
+            {
+                res = PlatformManager.Adapter.RunShellCommand("brew doctor", 25000, ct);
+                if (res.Succeeded) return;
+            }
+            else if (pm == "pkg")
+            {
+                res = PlatformManager.Adapter.RunShellCommand("pkg check -d -q", 25000, ct);
+                if (res.Succeeded) return;
+            }
+            else
+            {
+                return;
+            }
+
+            if (res != null && (!res.Succeeded || !string.IsNullOrWhiteSpace(res.StdOut)))
+            {
+                findings.Add(CreateFinding(
+                    "POSIX_PKG_HEALTH",
+                    FaultCategory.PosixSystem,
+                    FaultSeverity.Warning,
+                    fixCmd != null ? FixSafety.Moderate : FixSafety.ManualGuided,
+                    "Package manager (" + pm + ") reported broken or unconfigured packages",
+                    "The system package database has warnings or pending broken package states.",
+                    "Interrupted package installation or unmet dependencies.",
+                    (res.StdOut + " " + res.StdErr).Trim(),
+                    fixCmd != null ? ("Run '" + fixCmd + "' to repair pending package configuration.") : ("Review '" + pm + "' diagnostic output and resolve conflicts."),
+                    fixCmd != null ? (Func<CancellationToken, FixOutcome>)(token =>
+                    {
+                        CommandResult fix = PlatformManager.Adapter.RunShellCommand(fixCmd, 120000, token);
+                        return fix.Succeeded
+                            ? FixOutcome.Ok("Package database repaired via '" + fixCmd + "'.")
+                            : FixOutcome.Fail("Repair failed: " + fix.StdErr);
+                    }) : null));
+            }
+        }
+
+        static void ProbePosixWorldWritableFiles(List<FaultFinding> findings, CancellationToken ct)
+        {
+            string[] criticalFiles = { "/etc/hosts", "/etc/passwd", "/etc/sudoers" };
+            List<string> unsafeFiles = new List<string>();
+
+            foreach (string path in criticalFiles)
+            {
+                if (!File.Exists(path)) continue;
+                string q = PosixPlatformAdapter.EscapeShellSingleQuoted(path);
+                CommandResult res = PlatformManager.Adapter.RunShellCommand("ls -ld " + q, 5000, ct);
+                if (!res.Succeeded || string.IsNullOrWhiteSpace(res.StdOut)) continue;
+                string mode = res.StdOut.Trim().Split(' ')[0];
+                // World-writable bit is char index 8 ('w') in "-rw-r--rw-"
+                if (mode.Length >= 9 && mode[8] == 'w')
+                {
+                    unsafeFiles.Add(path + " (" + mode + ")");
+                }
+            }
+
+            if (unsafeFiles.Count > 0)
+            {
+                findings.Add(CreateFinding(
+                    "POSIX_WORLD_WRITABLE_CRITICAL",
+                    FaultCategory.PosixSystem,
+                    FaultSeverity.Critical,
+                    FixSafety.SafeAuto,
+                    string.Format("Critical system file(s) are world-writable ({0})", unsafeFiles.Count),
+                    "World-writable system files allow any local user to escalate privileges or hijack name resolution.",
+                    "Unsafe chmod (e.g. 0666 / 0777) applied to critical /etc files.",
+                    string.Join(", ", unsafeFiles),
+                    "Remove world-write permission (chmod o-w) on affected critical files.",
+                    token =>
+                    {
+                        int fixedCount = 0;
+                        foreach (string entry in unsafeFiles)
+                        {
+                            string p = entry.Split(' ')[0];
+                            string q = PosixPlatformAdapter.EscapeShellSingleQuoted(p);
+                            if (PlatformManager.Adapter.RunShellCommand("chmod o-w " + q, 5000, token).Succeeded) fixedCount++;
+                        }
+                        return fixedCount == unsafeFiles.Count
+                            ? FixOutcome.Ok(string.Format("Hardened permissions on {0} critical file(s).", fixedCount))
+                            : FixOutcome.Fail("Could not harden all files (root privileges required).");
+                    }));
+            }
+        }
+
+        // =====================================================================
+        // WINDOWS-SPECIFIC CAPABILITY-GATED PROBES
         // =====================================================================
         static void ProbeRegistryLockouts(List<FaultFinding> findings, CancellationToken ct)
         {
@@ -565,17 +1421,14 @@ namespace Optimizer {
             catch { return false; }
         }
 
-        // =====================================================================
-        // PROBE 5: Windows Firewall Profile Status
-        // =====================================================================
         static void ProbeFirewallHealth(List<FaultFinding> findings, CancellationToken ct)
         {
             List<string> offProfiles = new List<string>();
             var profiles = new[]
             {
-                new { Key = "DomainProfile", Label = "Domain", Netsh = "domainprofile" },
-                new { Key = "StandardProfile", Label = "Private", Netsh = "privateprofile" },
-                new { Key = "PublicProfile", Label = "Public", Netsh = "publicprofile" }
+                new { Key = "DomainProfile", Label = "Domain" },
+                new { Key = "StandardProfile", Label = "Private" },
+                new { Key = "PublicProfile", Label = "Public" }
             };
 
             foreach (var p in profiles)
@@ -612,9 +1465,6 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 6: IFEO Hijacks & Explorer Shell Integrity
-        // =====================================================================
         static void ProbeIfeoAndShell(List<FaultFinding> findings, CancellationToken ct)
         {
             string[] criticalBins = { "taskmgr.exe", "cmd.exe", "regedit.exe", "explorer.exe", "powershell.exe", "msconfig.exe", "mmc.exe", "rstrui.exe" };
@@ -633,7 +1483,6 @@ namespace Optimizer {
                                 string dbg = sub == null ? null : sub.GetValue("Debugger", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
                                 if (!string.IsNullOrWhiteSpace(dbg))
                                 {
-                                    // Allow Process Explorer / Process Hacker if legitimately installed & file exists
                                     string cleanPath = dbg.Trim().Trim('"');
                                     bool looksLegitMonitor = (cleanPath.IndexOf("procexp", StringComparison.OrdinalIgnoreCase) >= 0
                                         || cleanPath.IndexOf("SystemInformer", StringComparison.OrdinalIgnoreCase) >= 0
@@ -686,7 +1535,6 @@ namespace Optimizer {
                     }));
             }
 
-            // Check Winlogon Shell value
             try
             {
                 const string winlogonPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -723,82 +1571,6 @@ namespace Optimizer {
             catch { }
         }
 
-        // =====================================================================
-        // PROBE 7: System PATH Environment Integrity
-        // =====================================================================
-        static void ProbeSystemPathIntegrity(List<FaultFinding> findings, CancellationToken ct)
-        {
-            const string envSubKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
-            string rawPath = null;
-            try
-            {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(envSubKey, false))
-                {
-                    if (key == null) return;
-                    rawPath = key.GetValue("Path", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-                }
-            }
-            catch { return; }
-
-            if (string.IsNullOrWhiteSpace(rawPath)) return;
-
-            string[] parts = rawPath.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            List<string> duplicates = new List<string>();
-            List<string> missingDirs = new List<string>();
-            List<string> cleaned = new List<string>();
-
-            foreach (string rawSegment in parts)
-            {
-                string seg = rawSegment.Trim();
-                if (seg.Length == 0) continue;
-
-                string expanded = Environment.ExpandEnvironmentVariables(seg).Trim('"');
-                if (!seen.Add(expanded))
-                {
-                    duplicates.Add(seg);
-                    continue;
-                }
-
-                // Only flag local drive paths that no longer exist (never remove network/UNC or unexpanded custom vars)
-                bool hasUnexpandedVar = expanded.Contains("%");
-                bool isLocalPath = expanded.Length >= 3 && char.IsLetter(expanded[0]) && expanded[1] == ':' && (expanded[2] == '\\' || expanded[2] == '/');
-                if (!hasUnexpandedVar && isLocalPath && !Directory.Exists(expanded))
-                {
-                    missingDirs.Add(seg);
-                    continue;
-                }
-
-                cleaned.Add(seg);
-            }
-
-            if (duplicates.Count > 0 || missingDirs.Count > 0)
-            {
-                findings.Add(CreateFinding(
-                    "ENV_PATH_CORRUPT",
-                    FaultCategory.RegistryAndShell,
-                    FaultSeverity.Warning,
-                    FixSafety.SafeAuto,
-                    string.Format("System PATH contains {0} duplicate(s) and {1} dead folder(s)", duplicates.Count, missingDirs.Count),
-                    "Invalid or duplicated entries in the system PATH slow down command resolution and can break CLI tools.",
-                    "Uninstalled software leaving stale paths or repeated installer appends.",
-                    "Examples: " + string.Join("; ", missingDirs.Concat(duplicates).Take(5)),
-                    "Clean dead/duplicate PATH entries while preserving %SystemRoot% variables and saving a rollback backup.",
-                    token =>
-                    {
-                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("ENV_PATH_CORRUPT", "System PATH cleanup");
-                        RollbackManager.CaptureRegistryValue(snap, true, envSubKey, "Path");
-                        IntegratorHelper.UpdatePathSystemVariables(cleaned.ToArray());
-                        IntegratorHelper.ApplyPathSystemVariables();
-                        string rbId = RollbackManager.CommitSnapshot(snap);
-                        return FixOutcome.Ok(string.Format("Cleaned System PATH (removed {0} duplicate(s) and {1} missing path(s)).", duplicates.Count, missingDirs.Count), rbId);
-                    }));
-            }
-        }
-
-        // =====================================================================
-        // PROBE 8: Broken Startup Entries
-        // =====================================================================
         static void ProbeBrokenStartupEntries(List<FaultFinding> findings, CancellationToken ct)
         {
             var broken = new List<Tuple<bool, string, string, string>>();
@@ -823,7 +1595,6 @@ namespace Optimizer {
                             string exe = ExtractExecutablePath(cmd);
                             if (string.IsNullOrEmpty(exe)) continue;
 
-                            // Only flag explicit drive-letter paths whose target binary no longer exists
                             string expanded = Environment.ExpandEnvironmentVariables(exe);
                             if (expanded.Length >= 3 && char.IsLetter(expanded[0]) && expanded[1] == ':' && expanded[2] == '\\' && !File.Exists(expanded))
                             {
@@ -888,36 +1659,9 @@ namespace Optimizer {
             return string.Empty;
         }
 
-        // =====================================================================
-        // PROBE 9: Critical Windows Services Health
-        // =====================================================================
         static void ProbeCriticalServices(List<FaultFinding> findings, CancellationToken ct)
         {
-            var critical = new[]
-            {
-                new { Name = "EventLog", Label = "Windows Event Log" },
-                new { Name = "Dnscache", Label = "DNS Client" },
-                new { Name = "Dhcp", Label = "DHCP Client" },
-                new { Name = "Winmgmt", Label = "Windows Management Instrumentation (WMI)" },
-                new { Name = "CryptSvc", Label = "Cryptographic Services" }
-            };
-
-            List<string> stopped = new List<string>();
-            foreach (var svc in critical)
-            {
-                if (!Utilities.ServiceExists(svc.Name)) continue;
-                try
-                {
-                    using (ServiceController sc = new ServiceController(svc.Name))
-                    {
-                        if (sc.Status != ServiceControllerStatus.Running && sc.Status != ServiceControllerStatus.StartPending)
-                        {
-                            stopped.Add(svc.Name);
-                        }
-                    }
-                }
-                catch { }
-            }
+            List<string> stopped = PlatformManager.Adapter.GetFailedServices(ct).ToList();
 
             if (stopped.Count > 0)
             {
@@ -933,30 +1677,24 @@ namespace Optimizer {
                     "Ensure automatic startup type and restart the stopped critical services.",
                     token =>
                     {
+                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("SVC_CRITICAL_STOPPED", "Start critical services");
                         int started = 0;
                         foreach (string name in stopped)
                         {
-                            Utilities.RunCommandWithOutput("sc.exe config " + name + " start= auto", 10000, token);
-                            Utilities.StartService(name);
-                            try
-                            {
-                                using (ServiceController sc = new ServiceController(name))
-                                {
-                                    if (sc.Status == ServiceControllerStatus.Running) started++;
-                                }
-                            }
-                            catch { }
+                            RollbackManager.CaptureServiceState(snap, name, "demand", false);
+                            PlatformManager.Adapter.SetServiceStartMode(name, "auto", token);
+                            if (PlatformManager.Adapter.RestartService(name, token)) started++;
                         }
+                        string rbId = RollbackManager.CommitSnapshot(snap);
                         return started == stopped.Count
-                            ? FixOutcome.Ok(string.Format("Successfully started {0} critical service(s).", started))
+                            ? FixOutcome.Ok(string.Format("Successfully started {0} critical service(s).", started), rbId)
                             : FixOutcome.Fail(string.Format("Started {0} of {1} service(s); check Event Viewer for remaining errors.", started, stopped.Count));
                     }));
             }
 
-            // Check Print Spooler stuck queue (only if user didn't intentionally disable Print Service)
             if (OptionsHelper.CurrentOptions == null || !OptionsHelper.CurrentOptions.DisablePrintService)
             {
-                string spoolDir = Path.Combine(CleanHelper.System32Folder, @"spool\PRINTERS");
+                string spoolDir = Path.Combine(CleanHelper.System32Folder, "spool", "PRINTERS");
                 try
                 {
                     if (Directory.Exists(spoolDir))
@@ -992,12 +1730,8 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 10: Windows Update Stack Health
-        // =====================================================================
         static void ProbeWindowsUpdateHealth(List<FaultFinding> findings, CancellationToken ct)
         {
-            // Respect user preference if they intentionally disabled Windows Updates in Optimizer
             if (OptionsHelper.CurrentOptions != null && OptionsHelper.CurrentOptions.DisableAutomaticUpdates) return;
 
             List<string> disabledWu = new List<string>();
@@ -1034,182 +1768,13 @@ namespace Optimizer {
                         {
                             string path = @"SYSTEM\CurrentControlSet\Services\" + svc;
                             RollbackManager.CaptureRegistryValue(snap, true, path, "Start");
-                            Utilities.RunCommandWithOutput("sc.exe config " + svc + " start= demand", 10000, token);
+                            PlatformManager.Adapter.SetServiceStartMode(svc, "demand", token);
                             Utilities.StartService(svc);
                         }
                         string rbId = RollbackManager.CommitSnapshot(snap);
                         return FixOutcome.Ok("Restored Windows Update service configuration.", rbId);
                     }));
             }
-        }
-
-        // =====================================================================
-        // PROBE 11: Hosts File Integrity & Permissions
-        // =====================================================================
-        static void ProbeHostsFileIntegrity(List<FaultFinding> findings, CancellationToken ct)
-        {
-            if (!File.Exists(HostsHelper.HostsFile))
-            {
-                findings.Add(CreateFinding(
-                    "NET_HOSTS_MISSING",
-                    FaultCategory.NetworkStack,
-                    FaultSeverity.Warning,
-                    FixSafety.SafeAuto,
-                    "Windows hosts file is missing",
-                    "The system hosts file does not exist at System32\\drivers\\etc\\hosts.",
-                    "Accidental deletion or security software cleanup.",
-                    HostsHelper.HostsFile,
-                    "Restore the default Windows hosts file.",
-                    token =>
-                    {
-                        HostsHelper.RestoreDefaultHosts();
-                        return FixOutcome.Ok("Restored default Windows hosts file.");
-                    }));
-                return;
-            }
-
-            try
-            {
-                string[] lines = File.ReadAllLines(HostsHelper.HostsFile);
-                List<string> malformed = new List<string>();
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    string trimmed = lines[i].Trim();
-                    if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal)) continue;
-
-                    int commentIdx = trimmed.IndexOf('#');
-                    string body = commentIdx >= 0 ? trimmed.Substring(0, commentIdx).Trim() : trimmed;
-                    string[] tokens = Regex.Split(body, @"\s+");
-                    if (tokens.Length < 2 || !IPAddress.TryParse(tokens[0], out IPAddress _))
-                    {
-                        malformed.Add(string.Format("Line {0}: {1}", i + 1, trimmed));
-                    }
-                }
-
-                if (malformed.Count > 0)
-                {
-                    findings.Add(CreateFinding(
-                        "NET_HOSTS_MALFORMED",
-                        FaultCategory.NetworkStack,
-                        FaultSeverity.Warning,
-                        FixSafety.SafeAuto,
-                        string.Format("Hosts file contains {0} malformed entry(ies)", malformed.Count),
-                        "Invalid lines in the hosts file can cause DNS resolution anomalies or break Hosts Editor parsing.",
-                        "Corrupted manual edit or bad blocklist import.",
-                        string.Join("; ", malformed.Take(4)),
-                        "Back up hosts and comment out malformed lines safely.",
-                        token =>
-                        {
-                            RollbackSnapshot snap = RollbackManager.BeginSnapshot("NET_HOSTS_MALFORMED", "Sanitize malformed hosts lines");
-                            RollbackManager.CaptureFile(snap, HostsHelper.HostsFile);
-                            string[] currentLines = File.ReadAllLines(HostsHelper.HostsFile);
-                            for (int i = 0; i < currentLines.Length; i++)
-                            {
-                                string t = currentLines[i].Trim();
-                                if (t.Length == 0 || t.StartsWith("#", StringComparison.Ordinal)) continue;
-                                int cIdx = t.IndexOf('#');
-                                string b = cIdx >= 0 ? t.Substring(0, cIdx).Trim() : t;
-                                string[] toks = Regex.Split(b, @"\s+");
-                                if (toks.Length < 2 || !IPAddress.TryParse(toks[0], out IPAddress _))
-                                {
-                                    currentLines[i] = "# [Auto-Fixed malformed line] " + currentLines[i];
-                                }
-                            }
-                            HostsHelper.SaveHosts(currentLines);
-                            string rbId = RollbackManager.CommitSnapshot(snap);
-                            return FixOutcome.Ok(string.Format("Commented out {0} malformed hosts line(s).", malformed.Count), rbId);
-                        }));
-                }
-            }
-            catch { }
-        }
-
-        // =====================================================================
-        // PROBE 12: DNS, Proxy & Network Stack Faults
-        // =====================================================================
-        static void ProbeNetworkAndProxy(List<FaultFinding> findings, CancellationToken ct)
-        {
-            // Check for dead/broken local proxy hijack in Internet Settings
-            const string inetKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-            try
-            {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(inetKey, false))
-                {
-                    object enabledObj = key == null ? null : key.GetValue("ProxyEnable");
-                    string proxyServer = key == null ? null : key.GetValue("ProxyServer") as string;
-                    if (enabledObj is int && (int)enabledObj == 1 && !string.IsNullOrWhiteSpace(proxyServer))
-                    {
-                        bool reachable = TestProxyReachable(proxyServer);
-                        if (!reachable)
-                        {
-                            findings.Add(CreateFinding(
-                                "NET_DEAD_PROXY",
-                                FaultCategory.NetworkStack,
-                                FaultSeverity.Critical,
-                                FixSafety.SafeAuto,
-                                "Unreachable Windows system proxy is enabled",
-                                "Internet Settings routes traffic through a proxy server that is not responding, breaking browsers and apps.",
-                                "Crashed VPN/proxy client, Fiddler/Charles leftover, or adware hijack.",
-                                "ProxyServer = " + proxyServer + " (connection refused / timed out)",
-                                "Back up proxy settings and disable the broken system proxy.",
-                                token =>
-                                {
-                                    RollbackSnapshot snap = RollbackManager.BeginSnapshot("NET_DEAD_PROXY", "Disable unreachable system proxy");
-                                    RollbackManager.CaptureRegistryValue(snap, false, inetKey, "ProxyEnable");
-                                    RollbackManager.CaptureRegistryValue(snap, false, inetKey, "ProxyServer");
-                                    using (RegistryKey wKey = Registry.CurrentUser.OpenSubKey(inetKey, true))
-                                    {
-                                        if (wKey != null) wKey.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
-                                    }
-                                    string rbId = RollbackManager.CommitSnapshot(snap);
-                                    return FixOutcome.Ok("Disabled unreachable proxy (" + proxyServer + ").", rbId);
-                                }));
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            // Check DNS resolution when network adapters are up
-            try
-            {
-                NetworkInterface[] active = PingerHelper.GetActiveNetworkAdapters();
-                if (active != null && active.Length > 0)
-                {
-                    bool dnsOk = false;
-                    try
-                    {
-                        IPAddress[] resolved = Dns.GetHostAddresses("one.one.one.one");
-                        dnsOk = resolved != null && resolved.Length > 0;
-                    }
-                    catch { dnsOk = false; }
-
-                    if (!dnsOk)
-                    {
-                        bool rawIpOk = PingerHelper.IsInternetAvailable();
-                        if (rawIpOk)
-                        {
-                            findings.Add(CreateFinding(
-                                "NET_DNS_RESOLUTION_BROKEN",
-                                FaultCategory.NetworkStack,
-                                FaultSeverity.Critical,
-                                FixSafety.SafeAuto,
-                                "DNS name resolution failed while raw IP connectivity works",
-                                "Internet IP packets succeed, but domain names fail to resolve.",
-                                "Corrupted DNS cache, misconfigured custom DNS server, or stalled DNS Client.",
-                                "Ping to " + (OptionsHelper.CurrentOptions.InternalDNS ?? Constants.INTERNAL_DNS) + " succeeded, DNS lookup failed.",
-                                "Flush Windows DNS cache and restart DNS Client / refresh IP leases.",
-                                token =>
-                                {
-                                    Utilities.RunCommandWithOutput("ipconfig /flushdns", 15000, token);
-                                    Utilities.RunCommandWithOutput("ipconfig /registerdns", 15000, token);
-                                    return FixOutcome.Ok("Flushed and re-registered DNS cache.");
-                                }));
-                        }
-                    }
-                }
-            }
-            catch { }
         }
 
         static bool TestProxyReachable(string proxySpec)
@@ -1246,9 +1811,6 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 13: Pending File Rename Operations Lock
-        // =====================================================================
         static void ProbePendingFileRenames(List<FaultFinding> findings, CancellationToken ct)
         {
             const string smPath = @"SYSTEM\CurrentControlSet\Control\Session Manager";
@@ -1286,9 +1848,6 @@ namespace Optimizer {
             catch { }
         }
 
-        // =====================================================================
-        // PROBE 14: WMI Repository Consistency
-        // =====================================================================
         static void ProbeWmiRepository(List<FaultFinding> findings, CancellationToken ct)
         {
             if (!Utilities.IsAdmin()) return;
@@ -1323,9 +1882,6 @@ namespace Optimizer {
             }
         }
 
-        // =====================================================================
-        // PROBE 15: Windows Event Log Crash Patterns (Last 48h)
-        // =====================================================================
         static void ProbeWindowsCrashEvents(List<FaultFinding> findings, CancellationToken ct)
         {
             DateTime cutoff = DateTime.Now.AddHours(-48);
@@ -1433,90 +1989,22 @@ namespace Optimizer {
             return m.Success ? m.Groups[1].Value : string.Empty;
         }
 
-        // =====================================================================
-        // PROBE 16: System Drive, Temp & WER Dump Health
-        // =====================================================================
-        static void ProbeStorageAndTemp(List<FaultFinding> findings, CancellationToken ct)
-        {
-            // Low free disk space on OS drive
-            try
-            {
-                string sysRoot = Path.GetPathRoot(CleanHelper.OSDriveWindows);
-                if (!string.IsNullOrEmpty(sysRoot))
-                {
-                    DriveInfo drive = new DriveInfo(sysRoot);
-                    if (drive.IsReady)
-                    {
-                        double freeGb = drive.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
-                        double freePct = drive.TotalSize > 0 ? (drive.AvailableFreeSpace * 100.0 / drive.TotalSize) : 100.0;
-                        if (freeGb < 10.0 || freePct < 8.0)
-                        {
-                            findings.Add(CreateFinding(
-                                "DISK_LOW_SPACE",
-                                FaultCategory.StorageAndCache,
-                                freeGb < 4.0 ? FaultSeverity.Critical : FaultSeverity.Warning,
-                                FixSafety.SafeAuto,
-                                string.Format("Low free disk space on {0} ({1:0.0} GB remaining)", sysRoot, freeGb),
-                                "Low free space on the Windows system drive causes update failures, crashes, and severe slowdown.",
-                                "Accumulated temporary files, crash dumps, or large caches.",
-                                string.Format("{0} has {1:0.0} GB free ({2:0.0}%)", sysRoot, freeGb, freePct),
-                                "Automatically clean safe temporary files and Windows Error Reporting dumps.",
-                                token =>
-                                {
-                                    int count = CleanWerAndTemp(includeTemp: true);
-                                    return FixOutcome.Ok(string.Format("Cleaned {0} temporary/WER file(s) to reclaim disk space.", count));
-                                }));
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            // Check bloated Temp + WER folders (> 500 MB)
-            try
-            {
-                long tempBytes = (long)CleanHelper.CalculateSize(CleanHelper.TempFolder).Bytes;
-                long werBytes = (long)CleanHelper.CalculateSize(Path.Combine(CleanHelper.ProgramData, @"Microsoft\Windows\WER\ReportArchive")).Bytes
-                    + (long)CleanHelper.CalculateSize(Path.Combine(CleanHelper.ProfileAppDataLocal, @"Microsoft\Windows\WER\ReportArchive")).Bytes;
-                long total = tempBytes + werBytes;
-
-                if (total > 500L * 1024L * 1024L)
-                {
-                    findings.Add(CreateFinding(
-                        "DISK_TEMP_BLOAT",
-                        FaultCategory.StorageAndCache,
-                        FaultSeverity.Info,
-                        FixSafety.SafeAuto,
-                        string.Format("Temporary & crash report folders are bloated ({0})", ByteSize.FromBytes(total)),
-                        "Over 500 MB of temporary and Windows Error Reporting files have accumulated.",
-                        "Unfinished installers, app caches, and historical crash dumps.",
-                        string.Format("Temp: {0}, WER: {1}", ByteSize.FromBytes(tempBytes), ByteSize.FromBytes(werBytes)),
-                        "Safely delete unlocked files in %TEMP% and Windows Error Reporting archives.",
-                        token =>
-                        {
-                            int count = CleanWerAndTemp(includeTemp: true);
-                            return FixOutcome.Ok(string.Format("Removed {0} temporary/WER file(s).", count));
-                        }));
-                }
-            }
-            catch { }
-        }
-
         static int CleanWerAndTemp(bool includeTemp)
         {
-            List<string> folders = new List<string>
+            List<string> folders = new List<string>();
+            if (PlatformManager.IsWindows)
             {
-                Path.Combine(CleanHelper.ProfileAppDataLocal, @"Microsoft\Windows\WER\ReportArchive"),
-                Path.Combine(CleanHelper.ProfileAppDataLocal, @"Microsoft\Windows\WER\ReportQueue"),
-                Path.Combine(CleanHelper.ProgramData, @"Microsoft\Windows\WER\ReportArchive"),
-                Path.Combine(CleanHelper.ProgramData, @"Microsoft\Windows\WER\ReportQueue")
-            };
-            if (includeTemp) folders.Add(CleanHelper.TempFolder);
+                folders.Add(Path.Combine(CleanHelper.ProfileAppDataLocal, "Microsoft", "Windows", "WER", "ReportArchive"));
+                folders.Add(Path.Combine(CleanHelper.ProfileAppDataLocal, "Microsoft", "Windows", "WER", "ReportQueue"));
+                folders.Add(Path.Combine(CleanHelper.ProgramData, "Microsoft", "Windows", "WER", "ReportArchive"));
+                folders.Add(Path.Combine(CleanHelper.ProgramData, "Microsoft", "Windows", "WER", "ReportQueue"));
+            }
+            if (includeTemp) folders.Add(PlatformManager.Current.TempDirectory);
 
             int removed = 0;
             foreach (string folder in folders)
             {
-                if (!Directory.Exists(folder)) continue;
+                if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) continue;
                 try
                 {
                     foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.TopDirectoryOnly))
@@ -1533,14 +2021,11 @@ namespace Optimizer {
             return removed;
         }
 
-        // =====================================================================
-        // PROBE 17: Explorer Icon Cache Health
-        // =====================================================================
         static void ProbeIconCacheHealth(List<FaultFinding> findings, CancellationToken ct)
         {
             try
             {
-                string explorerCacheDir = Path.Combine(CleanHelper.ProfileAppDataLocal, @"Microsoft\Windows\Explorer");
+                string explorerCacheDir = Path.Combine(CleanHelper.ProfileAppDataLocal, "Microsoft", "Windows", "Explorer");
                 if (!Directory.Exists(explorerCacheDir)) return;
 
                 string[] dbFiles = Directory.GetFiles(explorerCacheDir, "iconcache_*.db");
@@ -1550,7 +2035,6 @@ namespace Optimizer {
                     try { totalSize += new FileInfo(f).Length; } catch { }
                 }
 
-                // Flag if icon cache exceeds 150 MB (common symptom of corrupted/bloated Explorer icon database)
                 if (totalSize > 150L * 1024L * 1024L)
                 {
                     findings.Add(CreateFinding(
@@ -1580,13 +2064,9 @@ namespace Optimizer {
             catch { }
         }
 
-        // =====================================================================
-        // PROBE 18: Windows Component Store (DISM / CBS)
-        // =====================================================================
         static void ProbeComponentStoreHealth(List<FaultFinding> findings, CancellationToken ct)
         {
             if (!Utilities.IsAdmin()) return;
-            // Fast non-invasive check using DISM /CheckHealth (reads existing CBS corruption flags in ~1-2s)
             CommandResult res = Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /CheckHealth", 25000, ct);
             if (res.TimedOut || res.ExitCode == 740) return;
 

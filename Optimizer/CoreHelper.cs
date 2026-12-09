@@ -3,23 +3,30 @@ using System.Text;
 
 namespace Optimizer {
     internal static class CoreHelper {
-        internal readonly static string CoreFolder = CleanHelper.ProgramData + "\\Optimizer\\";
-        internal readonly static string ReadyMadeMenusFolder = CleanHelper.ProgramData + "\\Optimizer\\ReadyMadeMenus\\";
-        internal readonly static string ScriptsFolder = CleanHelper.ProgramData + "\\Optimizer\\Required\\";
-        internal readonly static string ExtractedIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\ExtractedIcons\\";
-        internal readonly static string FavIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\FavIcons\\";
-        internal readonly static string StartupItemsBackupFolder = CleanHelper.ProgramData + "\\Optimizer\\StartupBackup\\";
-        internal readonly static string RepairBackupsFolder = CleanHelper.ProgramData + "\\Optimizer\\RepairBackups\\";
+        static string WithTrailingSep(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            char sep = Path.DirectorySeparatorChar;
+            return path[path.Length - 1] == sep ? path : path + sep;
+        }
+
+        internal readonly static string CoreFolder = WithTrailingSep(PlatformManager.Current.ConfigDirectory);
+        internal readonly static string ReadyMadeMenusFolder = WithTrailingSep(Path.Combine(CoreFolder, "ReadyMadeMenus"));
+        internal readonly static string ScriptsFolder = WithTrailingSep(Path.Combine(CoreFolder, "Required"));
+        internal readonly static string ExtractedIconsFolder = WithTrailingSep(Path.Combine(CoreFolder, "ExtractedIcons"));
+        internal readonly static string FavIconsFolder = WithTrailingSep(Path.Combine(CoreFolder, "FavIcons"));
+        internal readonly static string StartupItemsBackupFolder = WithTrailingSep(Path.Combine(CoreFolder, "StartupBackup"));
+        internal readonly static string RepairBackupsFolder = WithTrailingSep(Path.Combine(CoreFolder, "RepairBackups"));
 
         readonly static string[] readyMadeMenusItems =
         {
-            ReadyMadeMenusFolder + "DesktopShortcuts.reg",
-            ReadyMadeMenusFolder + "SystemShortcuts.reg",
-            ReadyMadeMenusFolder + "PowerMenu.reg",
-            ReadyMadeMenusFolder + "SystemTools.reg",
-            ReadyMadeMenusFolder + "WindowsApps.reg",
-            ReadyMadeMenusFolder + "InstallTakeOwnership.reg",
-            ReadyMadeMenusFolder + "RemoveTakeOwnership.reg"
+            Path.Combine(ReadyMadeMenusFolder, "DesktopShortcuts.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "SystemShortcuts.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "PowerMenu.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "SystemTools.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "WindowsApps.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "InstallTakeOwnership.reg"),
+            Path.Combine(ReadyMadeMenusFolder, "RemoveTakeOwnership.reg")
         };
 
         readonly static string[] readyMadeMenusFiles =
@@ -35,19 +42,19 @@ namespace Optimizer {
 
         readonly static string[] scriptItems =
         {
-            ScriptsFolder + "DisableOfficeTelemetryTasks.bat",
-            ScriptsFolder + "DisableOfficeTelemetryTasks.reg",
-            ScriptsFolder + "EnableOfficeTelemetryTasks.bat",
-            ScriptsFolder + "EnableOfficeTelemetryTasks.reg",
-            ScriptsFolder + "DisableTelemetryTasks.bat",
-            ScriptsFolder + "EnableTelemetryTasks.bat",
-            ScriptsFolder + "DisableXboxTasks.bat",
-            ScriptsFolder + "EnableXboxTasks.bat",
-            ScriptsFolder + "OneDrive_Uninstaller.cmd",
-            ScriptsFolder + "GPEditEnablerInHome.bat",
-            ScriptsFolder + "AddOpenWithCMD.reg",
-            ScriptsFolder + "RestoreClassicPhotoViewer.reg",
-            ScriptsFolder + "DisableClassicPhotoViewer.reg"
+            Path.Combine(ScriptsFolder, "DisableOfficeTelemetryTasks.bat"),
+            Path.Combine(ScriptsFolder, "DisableOfficeTelemetryTasks.reg"),
+            Path.Combine(ScriptsFolder, "EnableOfficeTelemetryTasks.bat"),
+            Path.Combine(ScriptsFolder, "EnableOfficeTelemetryTasks.reg"),
+            Path.Combine(ScriptsFolder, "DisableTelemetryTasks.bat"),
+            Path.Combine(ScriptsFolder, "EnableTelemetryTasks.bat"),
+            Path.Combine(ScriptsFolder, "DisableXboxTasks.bat"),
+            Path.Combine(ScriptsFolder, "EnableXboxTasks.bat"),
+            Path.Combine(ScriptsFolder, "OneDrive_Uninstaller.cmd"),
+            Path.Combine(ScriptsFolder, "GPEditEnablerInHome.bat"),
+            Path.Combine(ScriptsFolder, "AddOpenWithCMD.reg"),
+            Path.Combine(ScriptsFolder, "RestoreClassicPhotoViewer.reg"),
+            Path.Combine(ScriptsFolder, "DisableClassicPhotoViewer.reg")
         };
 
         readonly static string[] scriptFiles =

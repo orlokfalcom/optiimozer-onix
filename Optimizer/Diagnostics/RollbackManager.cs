@@ -2,17 +2,21 @@ using Microsoft.Win32;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace Optimizer {
     /// <summary>
-    /// Creates reversible safety checkpoints (registry values and files) before automatic repairs modify the system.
+    /// Multi-OS atomic rollback checkpoint manager supporting File, RegistryValue (Windows),
+    /// ServiceState, Sysctl (POSIX), and reversible Command records.
     /// </summary>
     internal static class RollbackManager {
         static readonly object _sync = new object();
+        static long _atomicSeq;
 
         static bool BackupsEnabled
         {
@@ -24,12 +28,56 @@ namespace Optimizer {
             get { return Path.Combine(CoreHelper.RepairBackupsFolder, "snapshots.json"); }
         }
 
+        internal static string NextAtomicTempPath(string targetFilePath)
+        {
+            long seq = Interlocked.Increment(ref _atomicSeq);
+            int pid = 0;
+            try { pid = Process.GetCurrentProcess().Id; } catch { }
+            string dir = Path.GetDirectoryName(targetFilePath) ?? CoreHelper.RepairBackupsFolder;
+            string name = Path.GetFileName(targetFilePath);
+            return Path.Combine(dir, string.Format(".{0}.{1}.{2}.tmp", name, pid, seq));
+        }
+
+        internal static void WriteFileAtomically(string targetPath, byte[] bytes)
+        {
+            string dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tmp = NextAtomicTempPath(targetPath);
+            bool wasReadOnly = false;
+            try
+            {
+                using (FileStream fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+
+                if (File.Exists(targetPath))
+                {
+                    FileInfo fi = new FileInfo(targetPath);
+                    wasReadOnly = fi.IsReadOnly;
+                    if (wasReadOnly) fi.IsReadOnly = false;
+                    File.Replace(tmp, targetPath, null);
+                    if (wasReadOnly) new FileInfo(targetPath).IsReadOnly = true;
+                }
+                else
+                {
+                    File.Move(tmp, targetPath);
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
         internal static RollbackSnapshot BeginSnapshot(string ruleId, string description)
         {
             return new RollbackSnapshot
             {
                 Id = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 6),
                 CreatedAt = DateTime.Now,
+                PlatformFamily = PlatformManager.Current.Family.ToString(),
                 RuleId = ruleId ?? string.Empty,
                 Description = description ?? string.Empty
             };
@@ -38,6 +86,7 @@ namespace Optimizer {
         internal static void CaptureRegistryValue(RollbackSnapshot snapshot, bool localMachine, string subKey, string valueName)
         {
             if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(subKey)) return;
+            if (!PlatformManager.HasCapability(PlatformCapabilities.Registry)) return;
 
             try
             {
@@ -78,12 +127,17 @@ namespace Optimizer {
         {
             if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
 
+            // Prevent duplicate capture of the same file within one snapshot
+            if (snapshot.Records.Any(r => r.ActionType == "File" && string.Equals(r.OriginalFilePath, filePath, PlatformManager.Current.PathComparison)))
+                return;
+
             try
             {
                 Directory.CreateDirectory(CoreHelper.RepairBackupsFolder);
                 string backupName = snapshot.Id + "_" + Utilities.SanitizeFileFolderName(Path.GetFileName(filePath)) + ".bak";
                 string backupPath = Path.Combine(CoreHelper.RepairBackupsFolder, backupName);
-                File.Copy(filePath, backupPath, true);
+                byte[] data = File.ReadAllBytes(filePath);
+                WriteFileAtomically(backupPath, data);
 
                 snapshot.Records.Add(new RollbackActionRecord
                 {
@@ -98,6 +152,39 @@ namespace Optimizer {
             }
         }
 
+        internal static void CaptureServiceState(RollbackSnapshot snapshot, string serviceName, string previousStartMode, bool previousRunning)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(serviceName)) return;
+            snapshot.Records.Add(new RollbackActionRecord
+            {
+                ActionType = "ServiceState",
+                ServiceName = serviceName,
+                PreviousServiceStartMode = previousStartMode ?? string.Empty,
+                PreviousServiceRunning = previousRunning
+            });
+        }
+
+        internal static void CaptureSysctl(RollbackSnapshot snapshot, string key, string previousValue)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(key)) return;
+            snapshot.Records.Add(new RollbackActionRecord
+            {
+                ActionType = "Sysctl",
+                SysctlKey = key,
+                PreviousSysctlValue = previousValue ?? string.Empty
+            });
+        }
+
+        internal static void CaptureRevertCommand(RollbackSnapshot snapshot, string revertCommand)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(revertCommand)) return;
+            snapshot.Records.Add(new RollbackActionRecord
+            {
+                ActionType = "Command",
+                RevertCommand = revertCommand
+            });
+        }
+
         internal static string CommitSnapshot(RollbackSnapshot snapshot)
         {
             if (snapshot == null || snapshot.Records.Count == 0 || !BackupsEnabled) return null;
@@ -110,7 +197,6 @@ namespace Optimizer {
                     List<RollbackSnapshot> list = LoadSnapshotsInternal();
                     list.Add(snapshot);
 
-                    // Keep last 40 snapshots to avoid unbounded disk growth
                     while (list.Count > 40)
                     {
                         RollbackSnapshot oldest = list[0];
@@ -166,15 +252,28 @@ namespace Optimizer {
                         RollbackActionRecord rec = snap.Records[i];
                         try
                         {
-                            if (rec.ActionType == "RegistryValue")
+                            switch (rec.ActionType)
                             {
-                                RestoreRegistryRecord(rec);
-                                restored++;
-                            }
-                            else if (rec.ActionType == "File")
-                            {
-                                RestoreFileRecord(rec);
-                                restored++;
+                                case "RegistryValue":
+                                    RestoreRegistryRecord(rec);
+                                    restored++;
+                                    break;
+                                case "File":
+                                    RestoreFileRecord(rec);
+                                    restored++;
+                                    break;
+                                case "ServiceState":
+                                    RestoreServiceRecord(rec);
+                                    restored++;
+                                    break;
+                                case "Sysctl":
+                                    RestoreSysctlRecord(rec);
+                                    restored++;
+                                    break;
+                                case "Command":
+                                    RestoreCommandRecord(rec);
+                                    restored++;
+                                    break;
                             }
                         }
                         catch (Exception ex)
@@ -203,6 +302,9 @@ namespace Optimizer {
 
         static void RestoreRegistryRecord(RollbackActionRecord rec)
         {
+            if (!PlatformManager.HasCapability(PlatformCapabilities.Registry))
+                throw new PlatformNotSupportedException("Registry rollback is only supported on Windows.");
+
             RegistryKey root = string.Equals(rec.Hive, "HKLM", StringComparison.OrdinalIgnoreCase)
                 ? Registry.LocalMachine
                 : Registry.CurrentUser;
@@ -234,12 +336,36 @@ namespace Optimizer {
             if (string.IsNullOrWhiteSpace(rec.BackupFilePath) || !File.Exists(rec.BackupFilePath))
                 throw new FileNotFoundException("Backup file is missing.", rec.BackupFilePath);
 
-            if (File.Exists(rec.OriginalFilePath))
+            byte[] data = File.ReadAllBytes(rec.BackupFilePath);
+            WriteFileAtomically(rec.OriginalFilePath, data);
+        }
+
+        static void RestoreServiceRecord(RollbackActionRecord rec)
+        {
+            if (string.IsNullOrWhiteSpace(rec.ServiceName)) return;
+            if (!string.IsNullOrWhiteSpace(rec.PreviousServiceStartMode))
             {
-                FileInfo fi = new FileInfo(rec.OriginalFilePath);
-                if (fi.IsReadOnly) fi.IsReadOnly = false;
+                PlatformManager.Adapter.SetServiceStartMode(rec.ServiceName, rec.PreviousServiceStartMode);
             }
-            File.Copy(rec.BackupFilePath, rec.OriginalFilePath, true);
+            if (rec.PreviousServiceRunning)
+            {
+                PlatformManager.Adapter.RestartService(rec.ServiceName);
+            }
+        }
+
+        static void RestoreSysctlRecord(RollbackActionRecord rec)
+        {
+            if (!PlatformManager.HasCapability(PlatformCapabilities.Sysctl)) return;
+            if (!PlatformManager.Adapter.WriteSysctl(rec.SysctlKey, rec.PreviousSysctlValue))
+                throw new InvalidOperationException("Failed to restore sysctl key " + rec.SysctlKey);
+        }
+
+        static void RestoreCommandRecord(RollbackActionRecord rec)
+        {
+            if (string.IsNullOrWhiteSpace(rec.RevertCommand)) return;
+            CommandResult res = PlatformManager.Adapter.RunShellCommand(rec.RevertCommand, 30000);
+            if (!res.Succeeded)
+                throw new InvalidOperationException("Revert command exited with code " + res.ExitCode);
         }
 
         static string SerializeRegValue(object val, RegistryValueKind kind)
@@ -293,12 +419,7 @@ namespace Optimizer {
         static void SaveSnapshotsInternal(List<RollbackSnapshot> list)
         {
             string json = JsonConvert.SerializeObject(list, Formatting.Indented);
-            string tmp = SnapshotsIndexFile + ".tmp";
-            File.WriteAllText(tmp, json, new UTF8Encoding(false));
-            if (File.Exists(SnapshotsIndexFile))
-                File.Replace(tmp, SnapshotsIndexFile, null);
-            else
-                File.Move(tmp, SnapshotsIndexFile);
+            WriteFileAtomically(SnapshotsIndexFile, new UTF8Encoding(false).GetBytes(json));
         }
 
         static void CleanupBackupFiles(RollbackSnapshot snapshot)

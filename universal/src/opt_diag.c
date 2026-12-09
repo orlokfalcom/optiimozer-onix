@@ -1,0 +1,1016 @@
+#include "opt_types.h"
+
+#if OPT_TIER_WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif OPT_TIER_POSIX
+#include <pthread.h>
+#include <sys/stat.h>
+#endif
+
+typedef struct {
+    const char *id;
+    const char *name;
+    uint64_t required_caps;
+    int heavy;
+    void (*fn)(const OptPlatformInfo *info, OptFinding *out, int *out_count, int max_out);
+} OptProbeDef;
+
+static void add_finding(OptFinding *arr, int *count, int max_out,
+    const char *rule_id, const char *category, OptSeverity sev, OptFixSafety safety,
+    const char *title, const char *root_cause, const char *evidence, const char *action)
+{
+    OptFinding *f;
+    if (!arr || !count || *count >= max_out) return;
+    f = &arr[*count];
+    memset(f, 0, sizeof(*f));
+    opt_str_copy(f->rule_id, sizeof(f->rule_id), rule_id);
+    opt_str_copy(f->category, sizeof(f->category), category);
+    f->severity = sev;
+    f->safety = safety;
+    f->status = OPT_STATUS_DETECTED;
+    opt_str_copy(f->title, sizeof(f->title), title);
+    opt_str_copy(f->root_cause, sizeof(f->root_cause), root_cause);
+    opt_str_copy(f->evidence, sizeof(f->evidence), evidence);
+    opt_str_copy(f->action, sizeof(f->action), action);
+    (*count)++;
+}
+
+/* Exact hosts line validator (ignores # comments, validates IP + host tokens) */
+int opt_hosts_line_valid(const char *line)
+{
+    char buf[512];
+    char *hash, *p, *tok;
+    int tok_count = 0;
+
+    if (!line) return 1;
+    opt_str_copy(buf, sizeof(buf), line);
+    hash = strchr(buf, '#');
+    if (hash) *hash = '\0';
+
+    p = buf;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p == '\0') return 1;
+
+    tok = strtok(p, " \t\r\n");
+    while (tok) {
+        if (tok_count == 0) {
+            if (!opt_is_valid_ip(tok)) return 0;
+        } else {
+            const char *c;
+            for (c = tok; *c; c++) {
+                if (!(isalnum((unsigned char)*c) || *c == '.' || *c == '-' || *c == '_')) return 0;
+            }
+        }
+        tok_count++;
+        tok = strtok(NULL, " \t\r\n");
+    }
+    return tok_count >= 2;
+}
+
+/* =========================================================================
+ * ROLLBACK MANAGER (Atomic File Checkpoints)
+ * ========================================================================= */
+static void rollback_dir_path(const OptPlatformInfo *info, char *dst, size_t cap)
+{
+    char sep = (info && info->path_sep == ';') ? '\\' : '/';
+    snprintf(dst, cap, "%s%cRepairBackups", info ? info->config_dir : ".", sep);
+}
+
+static void rollback_index_path(const OptPlatformInfo *info, char *dst, size_t cap)
+{
+    char dir[300];
+    char sep = (info && info->path_sep == ';') ? '\\' : '/';
+    rollback_dir_path(info, dir, sizeof(dir));
+    snprintf(dst, cap, "%s%cuniversal_rollback.log", dir, sep);
+}
+
+int opt_rollback_backup_file(const OptPlatformInfo *info, const char *rule_id, const char *file_path, char *out_id, size_t out_id_cap)
+{
+    char dir[300], idx_path[340], bak_path[380], id[64];
+    char sep = (info && info->path_sep == ';') ? '\\' : '/';
+    FILE *src_fp, *idx_fp;
+    char *buf;
+    long fsz;
+
+    if (!info || !file_path || !opt_file_exists(file_path)) return 0;
+    opt_mkdir_simple(info->config_dir);
+    rollback_dir_path(info, dir, sizeof(dir));
+    opt_mkdir_simple(dir);
+
+    snprintf(id, sizeof(id), "%lu-%s", (unsigned long)time(NULL), rule_id ? rule_id : "FIX");
+    snprintf(bak_path, sizeof(bak_path), "%s%c%s.bak", dir, sep, id);
+
+    src_fp = fopen(file_path, "rb");
+    if (!src_fp) return 0;
+    fseek(src_fp, 0, SEEK_END);
+    fsz = ftell(src_fp);
+    if (fsz < 0 || fsz > 16 * 1024 * 1024) { fclose(src_fp); return 0; }
+    fseek(src_fp, 0, SEEK_SET);
+    buf = (char *)malloc((size_t)fsz + 1);
+    if (!buf) { fclose(src_fp); return 0; }
+    if (fsz > 0 && fread(buf, 1, (size_t)fsz, src_fp) != (size_t)fsz) {
+        free(buf);
+        fclose(src_fp);
+        return 0;
+    }
+    fclose(src_fp);
+
+    if (!opt_write_file_atomic(bak_path, buf, (size_t)fsz)) {
+        free(buf);
+        return 0;
+    }
+    free(buf);
+
+    rollback_index_path(info, idx_path, sizeof(idx_path));
+    idx_fp = fopen(idx_path, "ab");
+    if (idx_fp) {
+        fprintf(idx_fp, "%s|%s|%s\n", id, file_path, bak_path);
+        fclose(idx_fp);
+    }
+    if (out_id && out_id_cap > 0) opt_str_copy(out_id, out_id_cap, id);
+    return 1;
+}
+
+int opt_rollback_list(const OptPlatformInfo *info, OptBuf *out, int as_json)
+{
+    char idx_path[340], line[768];
+    FILE *fp;
+    int count = 0;
+
+    rollback_index_path(info, idx_path, sizeof(idx_path));
+    fp = fopen(idx_path, "rb");
+    if (as_json) opt_buf_append_str(out, "{\"checkpoints\":[");
+    if (fp) {
+        while (fgets(line, sizeof(line), fp)) {
+            char *p1 = strchr(line, '|');
+            char *p2 = p1 ? strchr(p1 + 1, '|') : NULL;
+            char *nl;
+            if (!p1 || !p2) continue;
+            *p1 = '\0';
+            *p2 = '\0';
+            nl = strpbrk(p2 + 1, "\r\n");
+            if (nl) *nl = '\0';
+            if (as_json) {
+                if (count > 0) opt_buf_append_str(out, ",");
+                opt_buf_append_str(out, "{\"id\":");
+                opt_buf_append_json_str(out, line);
+                opt_buf_append_str(out, ",\"target\":");
+                opt_buf_append_json_str(out, p1 + 1);
+                opt_buf_append_str(out, ",\"backup\":");
+                opt_buf_append_json_str(out, p2 + 1);
+                opt_buf_append_str(out, "}");
+            } else {
+                opt_buf_appendf(out, "  [%s] %s <- %s\n", line, p1 + 1, p2 + 1);
+            }
+            count++;
+        }
+        fclose(fp);
+    }
+    if (as_json) opt_buf_append_str(out, "]}");
+    else if (count == 0) opt_buf_append_str(out, "  No rollback checkpoints found.\n");
+    return count;
+}
+
+int opt_rollback_restore_last(const OptPlatformInfo *info, char *msg, size_t msg_cap)
+{
+    char idx_path[340], line[768], last_id[64] = {0}, last_target[300] = {0}, last_bak[380] = {0};
+    FILE *fp, *bfp;
+    long fsz;
+    char *buf;
+
+    rollback_index_path(info, idx_path, sizeof(idx_path));
+    fp = fopen(idx_path, "rb");
+    if (!fp) {
+        opt_str_copy(msg, msg_cap, "No rollback checkpoint index found.");
+        return 0;
+    }
+    while (fgets(line, sizeof(line), fp)) {
+        char *p1 = strchr(line, '|');
+        char *p2 = p1 ? strchr(p1 + 1, '|') : NULL;
+        char *nl;
+        if (!p1 || !p2) continue;
+        *p1 = '\0';
+        *p2 = '\0';
+        nl = strpbrk(p2 + 1, "\r\n");
+        if (nl) *nl = '\0';
+        opt_str_copy(last_id, sizeof(last_id), line);
+        opt_str_copy(last_target, sizeof(last_target), p1 + 1);
+        opt_str_copy(last_bak, sizeof(last_bak), p2 + 1);
+    }
+    fclose(fp);
+
+    if (!last_id[0] || !opt_file_exists(last_bak)) {
+        opt_str_copy(msg, msg_cap, "No restorable checkpoint backup file available.");
+        return 0;
+    }
+
+    bfp = fopen(last_bak, "rb");
+    if (!bfp) {
+        opt_str_copy(msg, msg_cap, "Cannot open backup file.");
+        return 0;
+    }
+    fseek(bfp, 0, SEEK_END);
+    fsz = ftell(bfp);
+    fseek(bfp, 0, SEEK_SET);
+    buf = (char *)malloc((size_t)fsz + 1);
+    if (!buf) { fclose(bfp); return 0; }
+    if (fsz > 0 && fread(buf, 1, (size_t)fsz, bfp) != (size_t)fsz) {
+        free(buf);
+        fclose(bfp);
+        return 0;
+    }
+    fclose(bfp);
+
+    if (!opt_write_file_atomic(last_target, buf, (size_t)fsz)) {
+        free(buf);
+        opt_str_copy(msg, msg_cap, "Failed to restore target file (check permissions).");
+        return 0;
+    }
+    free(buf);
+    snprintf(msg, msg_cap, "Restored checkpoint %s to %s", last_id, last_target);
+    return 1;
+}
+
+/* =========================================================================
+ * DIAGNOSTIC PROBES (Universal, POSIX, Windows)
+ * ========================================================================= */
+static void probe_hosts(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    FILE *fp;
+    char line[512];
+    int line_no = 0, bad_count = 0;
+    char sample[160] = {0};
+
+    if (!opt_file_exists(info->hosts_path)) {
+        add_finding(out, cnt, max_out, "NET_HOSTS_MISSING", "Network", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            "System hosts file is missing",
+            "Missing hosts file breaks local hostname resolution.",
+            info->hosts_path,
+            "Recreate clean default hosts file.");
+        return;
+    }
+
+    fp = fopen(info->hosts_path, "rb");
+    if (!fp) return;
+    while (fgets(line, sizeof(line), fp)) {
+        line_no++;
+        if (!opt_hosts_line_valid(line)) {
+            bad_count++;
+            if (!sample[0]) {
+                char *nl = strpbrk(line, "\r\n");
+                if (nl) *nl = '\0';
+                snprintf(sample, sizeof(sample), "Line %d: %.120s", line_no, line);
+            }
+        }
+    }
+    fclose(fp);
+
+    if (bad_count > 0) {
+        char title[160];
+        snprintf(title, sizeof(title), "Hosts file contains %d malformed entry(ies)", bad_count);
+        add_finding(out, cnt, max_out, "NET_HOSTS_MALFORMED", "Network", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            title,
+            "Invalid syntax in hosts file can cause DNS anomalies.",
+            sample,
+            "Back up hosts once and comment out malformed lines safely.");
+    }
+}
+
+static void probe_env_path(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    const char *raw = getenv("PATH");
+    char copy[4096];
+    char sep_str[2];
+    char *tok;
+    char seen[128][256];
+    int seen_count = 0, dup_count = 0, missing_count = 0, has_dot = 0;
+    char sample[192] = {0};
+
+    if (!raw || !*raw) return;
+    opt_str_copy(copy, sizeof(copy), raw);
+    sep_str[0] = info->path_sep;
+    sep_str[1] = '\0';
+
+    tok = strtok(copy, sep_str);
+    while (tok) {
+        int i, is_dup = 0;
+        while (*tok == ' ') tok++;
+        if (strcmp(tok, ".") == 0 || strcmp(tok, "./") == 0 || strcmp(tok, ".\\") == 0) {
+            has_dot = 1;
+        } else if (*tok) {
+            for (i = 0; i < seen_count; i++) {
+                int eq = info->case_sensitive ? (strcmp(seen[i], tok) == 0) : (opt_str_icmp(seen[i], tok) == 0);
+                if (eq) { is_dup = 1; break; }
+            }
+            if (is_dup) {
+                dup_count++;
+                if (!sample[0]) opt_str_copy(sample, sizeof(sample), tok);
+            } else if (seen_count < 128) {
+                opt_str_copy(seen[seen_count++], sizeof(seen[0]), tok);
+                if (!strchr(tok, '%') && !strchr(tok, '$') && (info->capabilities & OPT_CAP_EXEC) && !opt_dir_exists(tok)) {
+                    missing_count++;
+                    if (!sample[0]) opt_str_copy(sample, sizeof(sample), tok);
+                }
+            }
+        }
+        tok = strtok(NULL, sep_str);
+    }
+
+    if (has_dot) {
+        add_finding(out, cnt, max_out, "ENV_PATH_INSECURE_DOT", "RegistryAndShell", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+            "Insecure current-directory ('.') entry in PATH",
+            "Allows binary hijacking when running commands from untrusted folders.",
+            "PATH contains '.'",
+            "Remove '.' from system/shell PATH configuration.");
+    }
+    if (dup_count > 0 || missing_count > 0) {
+        char title[160];
+        snprintf(title, sizeof(title), "PATH contains %d duplicate(s) and %d missing folder(s)", dup_count, missing_count);
+        add_finding(out, cnt, max_out, "ENV_PATH_HYGIENE", "RegistryAndShell", OPT_SEV_WARNING, OPT_SAFE_MANUAL,
+            title,
+            "Stale or duplicate PATH entries slow command lookups.",
+            sample[0] ? sample : "Duplicate/missing entries",
+            "Remove dead and duplicate entries from environment PATH.");
+    }
+}
+
+static void probe_storage_ram(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    OptHardwareInfo hw;
+    opt_detect_hardware(info, &hw);
+
+    if (hw.disk_total_gb > 0 && hw.disk_free_gb < 10) {
+        char title[160], ev[160];
+        snprintf(title, sizeof(title), "Low free disk space on system volume (%llu GB free)", (unsigned long long)hw.disk_free_gb);
+        snprintf(ev, sizeof(ev), "Free: %llu GB / Total: %llu GB", (unsigned long long)hw.disk_free_gb, (unsigned long long)hw.disk_total_gb);
+        add_finding(out, cnt, max_out, "DISK_LOW_SPACE", "Storage",
+            hw.disk_free_gb < 4 ? OPT_SEV_CRITICAL : OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            title,
+            "Low disk space degrades OS stability and blocks updates.",
+            ev,
+            "Clean temporary files and crash dumps.");
+    }
+
+    if (hw.ram_total_mb > 0) {
+        double used_pct = 100.0 * (1.0 - ((double)hw.ram_avail_mb / (double)hw.ram_total_mb));
+        if (used_pct >= 90.0) {
+            char title[160], ev[160];
+            snprintf(title, sizeof(title), "High system RAM pressure (%.0f%% in use)", used_pct);
+            snprintf(ev, sizeof(ev), "Available: %llu MB / Total: %llu MB", (unsigned long long)hw.ram_avail_mb, (unsigned long long)hw.ram_total_mb);
+            add_finding(out, cnt, max_out, "UNI_RAM_PRESSURE", "Storage",
+                used_pct >= 96.0 ? OPT_SEV_CRITICAL : OPT_SEV_WARNING, OPT_SAFE_MANUAL,
+                title,
+                "Low available physical memory causes heavy paging or OOM termination.",
+                ev,
+                "Close memory-intensive processes or inspect background leaks.");
+        }
+    }
+}
+
+static void probe_dns_latency(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    uint64_t ms = 0;
+    int ok;
+    (void)info;
+    ok = opt_dns_lookup_ms("one.one.one.one", &ms);
+    if (!ok) {
+        add_finding(out, cnt, max_out, "NET_DNS_FAILED", "Network", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            "DNS resolution test failed for one.one.one.one",
+            "Offline network, stale DNS cache, or unreachable DNS server.",
+            "getaddrinfo(one.one.one.one) failed",
+            "Flush OS DNS cache and verify network adapter DNS configuration.");
+    } else if (ms > 1500) {
+        char title[160], ev[128];
+        snprintf(title, sizeof(title), "High DNS resolution latency (%llu ms)", (unsigned long long)ms);
+        snprintf(ev, sizeof(ev), "one.one.one.one resolved in %llu ms", (unsigned long long)ms);
+        add_finding(out, cnt, max_out, "NET_DNS_SLOW", "Network", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            title,
+            "Slow upstream DNS resolver or bloated local resolver cache.",
+            ev,
+            "Flush DNS cache or switch to a low-latency DNS provider.");
+    }
+}
+
+static void probe_process_pressure(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    uint64_t ram_mb = 0;
+    int handles = 0;
+    (void)info;
+    opt_get_process_metrics(&ram_mb, &handles);
+    if (ram_mb > 256 || handles > 1024) {
+        char ev[128];
+        snprintf(ev, sizeof(ev), "Process RAM=%llu MB, Handles/FDs=%d", (unsigned long long)ram_mb, handles);
+        add_finding(out, cnt, max_out, "UNI_PROC_PRESSURE", "AppRuntime", OPT_SEV_WARNING, OPT_SAFE_MANUAL,
+            "Elevated Optimizer native process resource footprint",
+            "Unexpected handle/FD growth or memory retention.",
+            ev,
+            "Inspect open handles or restart long-running daemon mode.");
+    }
+}
+
+#if OPT_TIER_POSIX
+static void probe_posix_services(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[1024];
+    int rc = -1;
+    if (strcmp(info->init_system, "systemd") == 0) {
+        if (opt_run_command("systemctl --failed --no-legend --plain 2>/dev/null", cmd_out, sizeof(cmd_out), &rc) && rc == 0 && cmd_out[0]) {
+            add_finding(out, cnt, max_out, "POSIX_FAILED_UNITS", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+                "Failed systemd unit(s) detected",
+                "One or more system daemons exited abnormally.",
+                cmd_out,
+                "Inspect failed units via systemctl status and restart.");
+        }
+    }
+}
+
+static void probe_posix_resolv(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    FILE *fp;
+    char line[256];
+    int has_ns = 0;
+    (void)info;
+    fp = fopen("/etc/resolv.conf", "r");
+    if (!fp) {
+        add_finding(out, cnt, max_out, "POSIX_RESOLV_MISSING", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+            "/etc/resolv.conf is missing",
+            "POSIX resolver has no nameserver configuration.",
+            "/etc/resolv.conf not found",
+            "Verify systemd-resolved or NetworkManager configuration.");
+        return;
+    }
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (strncmp(p, "nameserver", 10) == 0 && isspace((unsigned char)p[10])) { has_ns = 1; break; }
+    }
+    fclose(fp);
+    if (!has_ns) {
+        add_finding(out, cnt, max_out, "POSIX_RESOLV_EMPTY", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+            "/etc/resolv.conf contains no nameserver directive",
+            "DNS queries cannot be forwarded without a configured nameserver.",
+            "/etc/resolv.conf",
+            "Add a valid nameserver (e.g. 1.1.1.1) or restart network manager.");
+    }
+}
+
+static void probe_posix_inodes(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[2048];
+    int rc = -1;
+    (void)info;
+    if (opt_run_command("df -Pi 2>/dev/null", cmd_out, sizeof(cmd_out), &rc) && rc == 0) {
+        char *line = strtok(cmd_out, "\n");
+        line = strtok(NULL, "\n"); /* skip header */
+        while (line) {
+            char fs[128], pct_str[32], mnt[128];
+            unsigned long tot, used, avail;
+            if (sscanf(line, "%127s %lu %lu %lu %31s %127s", fs, &tot, &used, &avail, pct_str, mnt) == 6) {
+                int pct = atoi(pct_str);
+                if (pct >= 90) {
+                    char title[160], ev[160];
+                    snprintf(title, sizeof(title), "High inode usage on %s (%d%%)", mnt, pct);
+                    snprintf(ev, sizeof(ev), "%s mounted on %s (%s)", fs, mnt, pct_str);
+                    add_finding(out, cnt, max_out, "POSIX_INODE_HIGH", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+                        title, "Filesystem inode exhaustion blocks file creation.", ev,
+                        "Remove stale temporary or cache files on the affected mount.");
+                    break;
+                }
+            }
+            line = strtok(NULL, "\n");
+        }
+    }
+}
+
+static void probe_posix_perms(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    const char *files[] = { "/etc/hosts", "/etc/passwd", "/etc/sudoers", NULL };
+    int i;
+    (void)info;
+    for (i = 0; files[i]; i++) {
+        struct stat st;
+        if (stat(files[i], &st) == 0 && (st.st_mode & S_IWOTH)) {
+            char title[160];
+            snprintf(title, sizeof(title), "Critical file %s is world-writable", files[i]);
+            add_finding(out, cnt, max_out, "POSIX_WORLD_WRITABLE", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                title,
+                "Any local user can tamper with this critical system file.",
+                files[i],
+                "Remove world-write permission via chmod o-w.");
+        }
+    }
+}
+
+static void probe_posix_pkg(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[1024];
+    int rc = -1;
+    if (strcmp(info->pkg_manager, "apt-get") == 0) {
+        if (opt_run_command("dpkg --audit 2>/dev/null", cmd_out, sizeof(cmd_out), &rc) && rc == 0 && cmd_out[0]) {
+            add_finding(out, cnt, max_out, "POSIX_PKG_BROKEN", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+                "dpkg --audit reported unconfigured/broken packages",
+                "Interrupted apt/dpkg transaction.",
+                cmd_out,
+                "Run dpkg --configure -a to complete pending package configuration.");
+        }
+    } else if (strcmp(info->pkg_manager, "pacman") == 0 && opt_file_exists("/var/lib/pacman/db.lck")) {
+        add_finding(out, cnt, max_out, "POSIX_PKG_LOCKED", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+            "Stale pacman database lock detected",
+            "Leftover /var/lib/pacman/db.lck blocks package operations.",
+            "/var/lib/pacman/db.lck",
+            "Verify pacman is not running and remove db.lck.");
+    }
+}
+#endif
+
+#if OPT_TIER_WIN32
+static int win_reg_dword_nonzero(HKEY root, const char *subkey, const char *val)
+{
+    HKEY hk = NULL;
+    DWORD data = 0, sz = sizeof(data), type = 0;
+    int hit = 0;
+    if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, val, NULL, &type, (LPBYTE)&data, &sz) == ERROR_SUCCESS && type == REG_DWORD && data != 0)
+            hit = 1;
+        RegCloseKey(hk);
+    }
+    return hit;
+}
+
+static void probe_win_policies(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    struct { const char *name; const char *path; const char *val; } checks[] = {
+        { "Task Manager", "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableTaskMgr" },
+        { "Command Prompt", "Software\\Policies\\Microsoft\\Windows\\System", "DisableCMD" },
+        { "Control Panel", "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoControlPanel" },
+        { "Registry Editor", "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableRegistryTools" },
+        { "Run Dialog", "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoRun" }
+    };
+    int i, blocked = 0;
+    char ev[256] = {0};
+    OptBuf eb;
+    (void)info;
+    opt_buf_init(&eb, ev, sizeof(ev));
+
+    for (i = 0; i < (int)(sizeof(checks) / sizeof(checks[0])); i++) {
+        if (win_reg_dword_nonzero(HKEY_CURRENT_USER, checks[i].path, checks[i].val) ||
+            win_reg_dword_nonzero(HKEY_LOCAL_MACHINE, checks[i].path, checks[i].val)) {
+            if (blocked > 0) opt_buf_append_str(&eb, ", ");
+            opt_buf_append_str(&eb, checks[i].name);
+            blocked++;
+        }
+    }
+    if (blocked > 0) {
+        char title[160];
+        snprintf(title, sizeof(title), "Restricted Windows admin tool(s) detected (%d)", blocked);
+        add_finding(out, cnt, max_out, "WIN_POLICY_LOCKOUT", "SystemPolicies", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+            title,
+            "Registry lockout policies disable essential Windows administration tools.",
+            ev,
+            "Reset lockout policies to 0 in Registry.");
+    }
+}
+
+static void probe_win_firewall(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    const char *profiles[] = { "DomainProfile", "StandardProfile", "PublicProfile" };
+    int i, off = 0;
+    (void)info;
+    for (i = 0; i < 3; i++) {
+        char path[160];
+        HKEY hk = NULL;
+        DWORD data = 1, sz = sizeof(data), type = 0;
+        snprintf(path, sizeof(path), "SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\%s", profiles[i]);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "EnableFirewall", NULL, &type, (LPBYTE)&data, &sz) == ERROR_SUCCESS && type == REG_DWORD && data == 0)
+                off++;
+            RegCloseKey(hk);
+        }
+    }
+    if (off > 0) {
+        char title[160];
+        snprintf(title, sizeof(title), "Windows Firewall disabled on %d profile(s)", off);
+        add_finding(out, cnt, max_out, "WIN_FIREWALL_OFF", "SystemPolicies", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+            title,
+            "Network firewall profiles are turned off.",
+            "EnableFirewall == 0",
+            "Re-enable Windows Defender Firewall via netsh advfirewall.");
+    }
+}
+
+static void probe_win_wmi_dism(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[512];
+    int rc = -1;
+    if (!info->is_elevated) return;
+    if (opt_run_command("winmgmt /verifyrepository 2>&1", cmd_out, sizeof(cmd_out), &rc)) {
+        if (rc != 0 && rc != 5 && !opt_str_istr(cmd_out, "access is denied") && !opt_str_istr(cmd_out, "acesso negado")) {
+            add_finding(out, cnt, max_out, "SYS_WMI_INCONSISTENT", "SystemIntegrity", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                "WMI Repository inconsistency detected",
+                "WMI verification failed.",
+                cmd_out,
+                "Run winmgmt /salvagerepository to repair WMI.");
+        }
+    }
+}
+#endif
+
+/* Heavy probes placed first to maximize I/O overlap in parallel batches */
+static const OptProbeDef g_probes[] = {
+#if OPT_TIER_WIN32
+    { "WIN_WMI", "WMI Repository Consistency", OPT_CAP_WIN_WMI, 1, probe_win_wmi_dism },
+#endif
+#if OPT_TIER_POSIX
+    { "POSIX_PKG", "POSIX Package Manager Health", OPT_CAP_PACKAGES, 1, probe_posix_pkg },
+#endif
+    { "UNI_DNS", "DNS Resolution & Latency", OPT_CAP_DNS, 1, probe_dns_latency },
+    { "UNI_STORAGE", "Disk Space & RAM Pressure", OPT_CAP_FILESYSTEM, 1, probe_storage_ram },
+    { "UNI_HOSTS", "Hosts File Token Integrity", OPT_CAP_HOSTS, 0, probe_hosts },
+    { "UNI_PATH", "Environment PATH Hygiene", OPT_CAP_ENV_PATH, 0, probe_env_path },
+    { "UNI_PROC", "Process Memory & Handle Pressure", OPT_CAP_NONE, 0, probe_process_pressure },
+#if OPT_TIER_POSIX
+    { "POSIX_SVC", "POSIX Failed Services", OPT_CAP_SERVICES, 0, probe_posix_services },
+    { "POSIX_RESOLV", "POSIX /etc/resolv.conf Integrity", OPT_CAP_POSIX_RESOLV, 0, probe_posix_resolv },
+    { "POSIX_INODES", "POSIX Inode Exhaustion", OPT_CAP_POSIX_INODES, 0, probe_posix_inodes },
+    { "POSIX_PERMS", "POSIX World-Writable Critical Files", OPT_CAP_POSIX_PERMS, 0, probe_posix_perms },
+#endif
+#if OPT_TIER_WIN32
+    { "WIN_POL", "Windows Policy Lockouts", OPT_CAP_REGISTRY, 0, probe_win_policies },
+    { "WIN_FW", "Windows Firewall Profiles", OPT_CAP_WIN_FIREWALL, 0, probe_win_firewall },
+#endif
+    { NULL, NULL, 0, 0, NULL }
+};
+
+typedef struct {
+    const OptPlatformInfo *info;
+    const OptProbeDef *probe;
+    OptFinding findings[8];
+    int finding_count;
+    OptProbeSummary summary;
+} ProbeTask;
+
+static void exec_probe_task(ProbeTask *t)
+{
+    uint64_t t0 = opt_now_ms();
+    t->finding_count = 0;
+    t->probe->fn(t->info, t->findings, &t->finding_count, 8);
+    t->summary.duration_ms = opt_now_ms() - t0;
+    t->summary.findings_count = t->finding_count;
+}
+
+#if OPT_TIER_WIN32
+static DWORD WINAPI win_probe_thread(LPVOID param)
+{
+    exec_probe_task((ProbeTask *)param);
+    return 0;
+}
+#elif OPT_TIER_POSIX
+static void *posix_probe_thread(void *param)
+{
+    exec_probe_task((ProbeTask *)param);
+    return NULL;
+}
+#endif
+
+static void recalc_report_stats(OptDiagReport *r)
+{
+    int i, score = 100;
+    r->critical_count = r->warning_count = r->info_count = r->fixed_count = 0;
+    for (i = 0; i < r->finding_count; i++) {
+        if (r->findings[i].status == OPT_STATUS_FIXED) {
+            r->fixed_count++;
+            continue;
+        }
+        if (r->findings[i].severity == OPT_SEV_CRITICAL) { r->critical_count++; score -= 18; }
+        else if (r->findings[i].severity == OPT_SEV_WARNING) { r->warning_count++; score -= 8; }
+        else { r->info_count++; score -= 2; }
+    }
+    if (score < 0) score = 0;
+    r->health_score = score;
+}
+
+void opt_diag_scan(const OptPlatformInfo *info, const OptScanOptions *opts, OptDiagReport *report)
+{
+    ProbeTask tasks[OPT_MAX_PROBES];
+    int run_indices[OPT_MAX_PROBES];
+    int total_probes = 0, run_count = 0, i, workers;
+    uint64_t total_t0 = opt_now_ms();
+    int fast_mode = opts ? opts->fast_mode : 0;
+    int dry_run = opts ? opts->dry_run : 0;
+
+    memset(report, 0, sizeof(*report));
+    report->fast_mode = fast_mode;
+    report->dry_run = dry_run;
+
+    workers = (opts && opts->max_workers > 0) ? opts->max_workers : 4;
+    if (workers < 1) workers = 1;
+    if (workers > 8) workers = 8;
+#if OPT_TIER_BARE
+    workers = 1;
+#endif
+    report->workers_used = workers;
+
+    for (i = 0; g_probes[i].id != NULL && total_probes < OPT_MAX_PROBES; i++) {
+        ProbeTask *t = &tasks[total_probes];
+        memset(t, 0, sizeof(*t));
+        t->info = info;
+        t->probe = &g_probes[i];
+        opt_str_copy(t->summary.probe_id, sizeof(t->summary.probe_id), g_probes[i].id);
+        opt_str_copy(t->summary.probe_name, sizeof(t->summary.probe_name), g_probes[i].name);
+        t->summary.heavy = g_probes[i].heavy;
+
+        if (fast_mode && g_probes[i].heavy) {
+            t->summary.skipped = 1;
+            opt_str_copy(t->summary.skip_reason, sizeof(t->summary.skip_reason), "Skipped in --fast mode");
+        } else if ((info->capabilities & g_probes[i].required_caps) != g_probes[i].required_caps) {
+            t->summary.skipped = 1;
+            snprintf(t->summary.skip_reason, sizeof(t->summary.skip_reason), "Unsupported on %s", info->family);
+        } else {
+            run_indices[run_count++] = total_probes;
+        }
+        total_probes++;
+    }
+
+    /* Execute runnable probes in bounded parallel batches */
+    if (workers <= 1 || run_count <= 1) {
+        for (i = 0; i < run_count; i++) exec_probe_task(&tasks[run_indices[i]]);
+    } else {
+#if OPT_TIER_WIN32
+        int pos = 0;
+        while (pos < run_count) {
+            HANDLE handles[8];
+            int batch = run_count - pos;
+            int k, created = 0;
+            if (batch > workers) batch = workers;
+            for (k = 0; k < batch; k++) {
+                HANDLE h = CreateThread(NULL, 0, win_probe_thread, &tasks[run_indices[pos + k]], 0, NULL);
+                if (h) handles[created++] = h;
+                else exec_probe_task(&tasks[run_indices[pos + k]]);
+            }
+            if (created > 0) {
+                WaitForMultipleObjects((DWORD)created, handles, TRUE, INFINITE);
+                for (k = 0; k < created; k++) CloseHandle(handles[k]);
+            }
+            pos += batch;
+        }
+#elif OPT_TIER_POSIX
+        int pos = 0;
+        while (pos < run_count) {
+            pthread_t tids[8];
+            int started[8];
+            int batch = run_count - pos;
+            int k;
+            if (batch > workers) batch = workers;
+            for (k = 0; k < batch; k++) {
+                if (pthread_create(&tids[k], NULL, posix_probe_thread, &tasks[run_indices[pos + k]]) == 0) {
+                    started[k] = 1;
+                } else {
+                    started[k] = 0;
+                    exec_probe_task(&tasks[run_indices[pos + k]]);
+                }
+            }
+            for (k = 0; k < batch; k++) {
+                if (started[k]) pthread_join(tids[k], NULL);
+            }
+            pos += batch;
+        }
+#else
+        for (i = 0; i < run_count; i++) exec_probe_task(&tasks[run_indices[i]]);
+#endif
+    }
+
+    /* Aggregate telemetry + deduplicated findings */
+    for (i = 0; i < total_probes; i++) {
+        int j;
+        report->probes[report->probe_count++] = tasks[i].summary;
+        for (j = 0; j < tasks[i].finding_count; j++) {
+            int k, dup = 0;
+            for (k = 0; k < report->finding_count; k++) {
+                if (strcmp(report->findings[k].rule_id, tasks[i].findings[j].rule_id) == 0 &&
+                    strcmp(report->findings[k].title, tasks[i].findings[j].title) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup && report->finding_count < OPT_MAX_FINDINGS) {
+                report->findings[report->finding_count++] = tasks[i].findings[j];
+            }
+        }
+    }
+
+    report->scan_duration_ms = opt_now_ms() - total_t0;
+    recalc_report_stats(report);
+}
+
+static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
+{
+    if (strcmp(f->rule_id, "NET_DNS_FAILED") == 0 || strcmp(f->rule_id, "NET_DNS_SLOW") == 0) {
+        if (opt_flush_dns_cache(info)) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Flushed OS DNS cache.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "DNS flush requires elevated privileges or unsupported OS tool.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "NET_HOSTS_MALFORMED") == 0) {
+        FILE *fp;
+        char line[512];
+        size_t cap = 65536;
+        char *out_buf = (char *)malloc(cap);
+        OptBuf b;
+        int fixed_lines = 0;
+        if (!out_buf) return 0;
+        opt_buf_init(&b, out_buf, cap);
+
+        /* Single backup checkpoint (no duplicate backup) */
+        opt_rollback_backup_file(info, f->rule_id, info->hosts_path, f->rollback_id, sizeof(f->rollback_id));
+
+        fp = fopen(info->hosts_path, "rb");
+        if (!fp) { free(out_buf); return 0; }
+        while (fgets(line, sizeof(line), fp)) {
+            if (!opt_hosts_line_valid(line)) {
+                opt_buf_append_str(&b, "# [Auto-Fixed malformed line] ");
+                fixed_lines++;
+            }
+            opt_buf_append_str(&b, line);
+        }
+        fclose(fp);
+        if (opt_write_file_atomic(info->hosts_path, b.data, b.len)) {
+            snprintf(f->fix_result, sizeof(f->fix_result), "Commented out %d malformed hosts line(s).", fixed_lines);
+            free(out_buf);
+            return 1;
+        }
+        free(out_buf);
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to write hosts file (administrator/root required).");
+        return 0;
+    }
+
+#if OPT_TIER_POSIX
+    if (strcmp(f->rule_id, "POSIX_WORLD_WRITABLE") == 0 && opt_is_safe_path(f->evidence)) {
+        char q[300], cmd[340], out[128];
+        int rc = -1;
+        opt_shell_quote_posix(f->evidence, q, sizeof(q));
+        snprintf(cmd, sizeof(cmd), "chmod o-w %s 2>&1", q);
+        if (opt_run_command(cmd, out, sizeof(out), &rc) && rc == 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Removed world-writable bit (chmod o-w).");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "chmod o-w failed (root required).");
+        return 0;
+    }
+#endif
+
+#if OPT_TIER_WIN32
+    if (strcmp(f->rule_id, "SYS_WMI_INCONSISTENT") == 0) {
+        char out[256];
+        int rc = -1;
+        if (opt_run_command("winmgmt /salvagerepository 2>&1", out, sizeof(out), &rc) && rc == 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "WMI repository salvaged.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "WMI salvage failed.");
+        return 0;
+    }
+#endif
+
+    opt_str_copy(f->fix_result, sizeof(f->fix_result), "No automatic handler for this rule in current mode.");
+    return 0;
+}
+
+int opt_diag_autofix(const OptPlatformInfo *info, OptDiagReport *report, int dry_run)
+{
+    int i, fixed = 0;
+    if (!report) return 0;
+    for (i = 0; i < report->finding_count; i++) {
+        OptFinding *f = &report->findings[i];
+        if (f->safety != OPT_SAFE_AUTO || f->status == OPT_STATUS_FIXED) continue;
+        if (dry_run) {
+            f->status = OPT_STATUS_SIMULATED;
+            snprintf(f->fix_result, sizeof(f->fix_result), "[DRY-RUN] Would apply: %.200s", f->action);
+            fixed++;
+        } else {
+            if (apply_safe_fix(info, f)) {
+                f->status = OPT_STATUS_FIXED;
+                fixed++;
+            } else {
+                f->status = OPT_STATUS_FAILED;
+            }
+        }
+    }
+    recalc_report_stats(report);
+    return fixed;
+}
+
+static const char *sev_str(OptSeverity s)
+{
+    if (s == OPT_SEV_CRITICAL) return "Critical";
+    if (s == OPT_SEV_WARNING) return "Warning";
+    return "Info";
+}
+
+static const char *status_str(OptFaultStatus s)
+{
+    if (s == OPT_STATUS_FIXED) return "Fixed";
+    if (s == OPT_STATUS_FAILED) return "Failed";
+    if (s == OPT_STATUS_SIMULATED) return "Simulated";
+    return "Detected";
+}
+
+void opt_diag_format_json(const OptPlatformInfo *info, const OptDiagReport *r, OptBuf *out)
+{
+    int i;
+    opt_buf_append_str(out, "{\"version\":");
+    opt_buf_append_json_str(out, OPT_VERSION);
+    opt_buf_append_str(out, ",\"platform\":");
+    opt_buf_append_json_str(out, info->family);
+    opt_buf_append_str(out, ",\"osVersion\":");
+    opt_buf_append_json_str(out, info->os_version);
+    opt_buf_append_str(out, ",\"hostname\":");
+    opt_buf_append_json_str(out, info->hostname);
+    opt_buf_appendf(out, ",\"healthScore\":%d,\"scanDurationMs\":%llu,\"fastMode\":%s,\"dryRun\":%s,\"workers\":%d",
+        r->health_score, (unsigned long long)r->scan_duration_ms,
+        r->fast_mode ? "true" : "false", r->dry_run ? "true" : "false", r->workers_used);
+    opt_buf_appendf(out, ",\"criticalCount\":%d,\"warningCount\":%d,\"infoCount\":%d,\"fixedCount\":%d",
+        r->critical_count, r->warning_count, r->info_count, r->fixed_count);
+
+    opt_buf_append_str(out, ",\"findings\":[");
+    for (i = 0; i < r->finding_count; i++) {
+        const OptFinding *f = &r->findings[i];
+        if (i > 0) opt_buf_append_str(out, ",");
+        opt_buf_append_str(out, "{\"ruleId\":"); opt_buf_append_json_str(out, f->rule_id);
+        opt_buf_append_str(out, ",\"category\":"); opt_buf_append_json_str(out, f->category);
+        opt_buf_append_str(out, ",\"severity\":"); opt_buf_append_json_str(out, sev_str(f->severity));
+        opt_buf_append_str(out, ",\"status\":"); opt_buf_append_json_str(out, status_str(f->status));
+        opt_buf_append_str(out, ",\"title\":"); opt_buf_append_json_str(out, f->title);
+        opt_buf_append_str(out, ",\"rootCause\":"); opt_buf_append_json_str(out, f->root_cause);
+        opt_buf_append_str(out, ",\"evidence\":"); opt_buf_append_json_str(out, f->evidence);
+        opt_buf_append_str(out, ",\"action\":"); opt_buf_append_json_str(out, f->action);
+        opt_buf_append_str(out, ",\"fixResult\":"); opt_buf_append_json_str(out, f->fix_result);
+        opt_buf_append_str(out, ",\"rollbackId\":"); opt_buf_append_json_str(out, f->rollback_id);
+        opt_buf_append_str(out, "}");
+    }
+    opt_buf_append_str(out, "],\"probes\":[");
+    for (i = 0; i < r->probe_count; i++) {
+        const OptProbeSummary *p = &r->probes[i];
+        if (i > 0) opt_buf_append_str(out, ",");
+        opt_buf_append_str(out, "{\"id\":"); opt_buf_append_json_str(out, p->probe_id);
+        opt_buf_append_str(out, ",\"name\":"); opt_buf_append_json_str(out, p->probe_name);
+        opt_buf_appendf(out, ",\"heavy\":%s,\"skipped\":%s,\"durationMs\":%llu,\"findings\":%d",
+            p->heavy ? "true" : "false", p->skipped ? "true" : "false",
+            (unsigned long long)p->duration_ms, p->findings_count);
+        opt_buf_append_str(out, ",\"skipReason\":"); opt_buf_append_json_str(out, p->skip_reason);
+        opt_buf_append_str(out, "}");
+    }
+    opt_buf_append_str(out, "]}");
+}
+
+void opt_diag_format_markdown(const OptPlatformInfo *info, const OptDiagReport *r, OptBuf *out)
+{
+    int i;
+    opt_buf_append_str(out, "# Optimizer Universal Diagnostic Report\n\n");
+    opt_buf_appendf(out, "- **Platform:** %s (%s)\n", info->family, info->os_version);
+    opt_buf_appendf(out, "- **Health Score:** %d/100\n", r->health_score);
+    opt_buf_appendf(out, "- **Duration:** %llu ms (workers: %d, fast: %s, dry-run: %s)\n",
+        (unsigned long long)r->scan_duration_ms, r->workers_used,
+        r->fast_mode ? "yes" : "no", r->dry_run ? "yes" : "no");
+    opt_buf_appendf(out, "- **Findings:** %d critical, %d warning, %d info, %d fixed\n\n",
+        r->critical_count, r->warning_count, r->info_count, r->fixed_count);
+
+    opt_buf_append_str(out, "## Findings\n");
+    if (r->finding_count == 0) {
+        opt_buf_append_str(out, "No faults detected.\n\n");
+    } else {
+        for (i = 0; i < r->finding_count; i++) {
+            const OptFinding *f = &r->findings[i];
+            opt_buf_appendf(out, "- **[%s] %s** (`%s` | %s): %s\n",
+                sev_str(f->severity), f->title, f->rule_id, status_str(f->status), f->root_cause);
+        }
+        opt_buf_append_str(out, "\n");
+    }
+    opt_buf_append_str(out, "## Probe Telemetry\n| Probe | Duration (ms) | Status | Findings |\n| --- | ---: | --- | ---: |\n");
+    for (i = 0; i < r->probe_count; i++) {
+        const OptProbeSummary *p = &r->probes[i];
+        opt_buf_appendf(out, "| %s | %llu | %s | %d |\n",
+            p->probe_name, (unsigned long long)p->duration_ms,
+            p->skipped ? p->skip_reason : "OK", p->findings_count);
+    }
+}
+
+int opt_diag_export(const OptPlatformInfo *info, const OptDiagReport *report, const char *path)
+{
+    size_t cap = 131072;
+    char *storage = (char *)malloc(cap);
+    OptBuf b;
+    int ok;
+    if (!storage || !path || !*path) { free(storage); return 0; }
+    opt_buf_init(&b, storage, cap);
+    if (opt_str_istr(path, ".json")) opt_diag_format_json(info, report, &b);
+    else opt_diag_format_markdown(info, report, &b);
+    ok = opt_write_file_atomic(path, b.data, b.len);
+    free(storage);
+    return ok;
+}

@@ -1,0 +1,377 @@
+#include "opt_types.h"
+
+#if OPT_TIER_WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <direct.h>
+#include <process.h>
+#elif OPT_TIER_POSIX
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <errno.h>
+#endif
+
+static unsigned long g_atomic_seq = 0;
+
+void opt_buf_init(OptBuf *b, char *storage, size_t cap)
+{
+    if (!b) return;
+    b->data = storage;
+    b->cap = cap;
+    b->len = 0;
+    b->truncated = 0;
+    if (storage && cap > 0) storage[0] = '\0';
+}
+
+void opt_buf_append_str(OptBuf *b, const char *s)
+{
+    size_t slen, avail;
+    if (!b || !b->data || b->cap == 0 || !s) return;
+    if (b->len + 1 >= b->cap) {
+        b->truncated = 1;
+        return;
+    }
+    slen = strlen(s);
+    avail = b->cap - b->len - 1;
+    if (slen > avail) {
+        slen = avail;
+        b->truncated = 1;
+    }
+    if (slen > 0) {
+        memcpy(b->data + b->len, s, slen);
+        b->len += slen;
+        b->data[b->len] = '\0';
+    }
+}
+
+void opt_buf_appendf(OptBuf *b, const char *fmt, ...)
+{
+    va_list ap;
+    int written;
+    size_t avail;
+    if (!b || !b->data || b->cap == 0 || !fmt) return;
+    if (b->len + 1 >= b->cap) {
+        b->truncated = 1;
+        return;
+    }
+    avail = b->cap - b->len;
+    va_start(ap, fmt);
+    written = vsnprintf(b->data + b->len, avail, fmt, ap);
+    va_end(ap);
+    if (written < 0) {
+        b->truncated = 1;
+        b->data[b->len] = '\0';
+        return;
+    }
+    if ((size_t)written >= avail) {
+        b->len = b->cap - 1;
+        b->data[b->len] = '\0';
+        b->truncated = 1;
+    } else {
+        b->len += (size_t)written;
+    }
+}
+
+void opt_json_escape(const char *src, char *dst, size_t dst_cap)
+{
+    OptBuf b;
+    const unsigned char *p;
+    if (!dst || dst_cap == 0) return;
+    opt_buf_init(&b, dst, dst_cap);
+    if (!src) return;
+    for (p = (const unsigned char *)src; *p; p++) {
+        switch (*p) {
+            case '"':  opt_buf_append_str(&b, "\\\""); break;
+            case '\\': opt_buf_append_str(&b, "\\\\"); break;
+            case '\b': opt_buf_append_str(&b, "\\b"); break;
+            case '\f': opt_buf_append_str(&b, "\\f"); break;
+            case '\n': opt_buf_append_str(&b, "\\n"); break;
+            case '\r': opt_buf_append_str(&b, "\\r"); break;
+            case '\t': opt_buf_append_str(&b, "\\t"); break;
+            default:
+                if (*p < 0x20) {
+                    opt_buf_appendf(&b, "\\u%04x", (unsigned int)*p);
+                } else {
+                    char ch[2];
+                    ch[0] = (char)*p;
+                    ch[1] = '\0';
+                    opt_buf_append_str(&b, ch);
+                }
+                break;
+        }
+    }
+}
+
+void opt_buf_append_json_str(OptBuf *b, const char *s)
+{
+    const unsigned char *p;
+    opt_buf_append_str(b, "\"");
+    if (s) {
+        for (p = (const unsigned char *)s; *p; p++) {
+            switch (*p) {
+                case '"':  opt_buf_append_str(b, "\\\""); break;
+                case '\\': opt_buf_append_str(b, "\\\\"); break;
+                case '\b': opt_buf_append_str(b, "\\b"); break;
+                case '\f': opt_buf_append_str(b, "\\f"); break;
+                case '\n': opt_buf_append_str(b, "\\n"); break;
+                case '\r': opt_buf_append_str(b, "\\r"); break;
+                case '\t': opt_buf_append_str(b, "\\t"); break;
+                default:
+                    if (*p < 0x20) {
+                        opt_buf_appendf(b, "\\u%04x", (unsigned int)*p);
+                    } else {
+                        char ch[2];
+                        ch[0] = (char)*p;
+                        ch[1] = '\0';
+                        opt_buf_append_str(b, ch);
+                    }
+                    break;
+            }
+        }
+    }
+    opt_buf_append_str(b, "\"");
+}
+
+void opt_str_copy(char *dst, size_t dst_cap, const char *src)
+{
+    size_t n;
+    if (!dst || dst_cap == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= dst_cap) n = dst_cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+int opt_str_icmp(const char *a, const char *b)
+{
+    if (!a && !b) return 0;
+    if (!a) return -1;
+    if (!b) return 1;
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a);
+        int cb = tolower((unsigned char)*b);
+        if (ca != cb) return ca - cb;
+        a++;
+        b++;
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+const char *opt_str_istr(const char *haystack, const char *needle)
+{
+    size_t nlen;
+    if (!haystack || !needle) return NULL;
+    nlen = strlen(needle);
+    if (nlen == 0) return haystack;
+    for (; *haystack; haystack++) {
+        size_t i;
+        for (i = 0; i < nlen && haystack[i]; i++) {
+            if (tolower((unsigned char)haystack[i]) != tolower((unsigned char)needle[i])) break;
+        }
+        if (i == nlen) return haystack;
+    }
+    return NULL;
+}
+
+int opt_is_valid_ipv4(const char *s)
+{
+    int octets = 0;
+    const char *p = s;
+    if (!s || !*s) return 0;
+    while (*p) {
+        int val = 0, digits = 0;
+        if (octets >= 4) return 0;
+        if (*p == '0' && isdigit((unsigned char)p[1])) return 0;
+        while (isdigit((unsigned char)*p)) {
+            val = val * 10 + (*p - '0');
+            if (val > 255) return 0;
+            digits++;
+            p++;
+        }
+        if (digits == 0 || digits > 3) return 0;
+        octets++;
+        if (*p == '.') {
+            p++;
+            if (!*p) return 0;
+        } else if (*p != '\0') {
+            return 0;
+        }
+    }
+    return octets == 4;
+}
+
+int opt_is_valid_ipv6(const char *s)
+{
+    int colons = 0, hex_digits = 0, double_colon = 0;
+    const char *p = s;
+    if (!s || !*s) return 0;
+    while (*p) {
+        if (*p == ':') {
+            colons++;
+            if (p[1] == ':') {
+                double_colon++;
+                if (double_colon > 1) return 0;
+            }
+        } else if (isxdigit((unsigned char)*p)) {
+            hex_digits++;
+        } else if (*p == '%' || *p == '.') {
+            /* allow zone id / IPv4-mapped suffix safely */
+        } else {
+            return 0;
+        }
+        p++;
+    }
+    return colons >= 2 && colons <= 7 && hex_digits > 0;
+}
+
+int opt_is_valid_ip(const char *s)
+{
+    return opt_is_valid_ipv4(s) || opt_is_valid_ipv6(s);
+}
+
+int opt_is_safe_ident(const char *s)
+{
+    size_t len = 0;
+    const char *p = s;
+    if (!s || !*s) return 0;
+    for (; *p; p++, len++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.' || c == '@' || c == ':')) return 0;
+        if (len >= 128) return 0;
+    }
+    return len > 0;
+}
+
+int opt_is_safe_path(const char *s)
+{
+    const char *p = s;
+    size_t len = 0;
+    if (!s || !*s) return 0;
+    for (; *p; p++, len++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c == ';' || c == '&' || c == '|' || c == '`' || c == '$' || c == '>' || c == '<' || c == '"' || c == '\'') return 0;
+        if (len >= 512) return 0;
+    }
+    return len > 0;
+}
+
+void opt_shell_quote_posix(const char *src, char *dst, size_t dst_cap)
+{
+    OptBuf b;
+    const char *p;
+    if (!dst || dst_cap == 0) return;
+    opt_buf_init(&b, dst, dst_cap);
+    opt_buf_append_str(&b, "'");
+    if (src) {
+        for (p = src; *p; p++) {
+            if (*p == '\'') {
+                opt_buf_append_str(&b, "'\"'\"'");
+            } else {
+                char ch[2];
+                ch[0] = *p;
+                ch[1] = '\0';
+                opt_buf_append_str(&b, ch);
+            }
+        }
+    }
+    opt_buf_append_str(&b, "'");
+}
+
+uint64_t opt_now_ms(void)
+{
+#if OPT_TIER_WIN32
+    LARGE_INTEGER freq, counter;
+    if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 && QueryPerformanceCounter(&counter)) {
+        /* Overflow-safe conversion: split integer seconds and remainder before multiplying by 1000 */
+        uint64_t f = (uint64_t)freq.QuadPart;
+        uint64_t c = (uint64_t)counter.QuadPart;
+        return (c / f) * 1000ULL + ((c % f) * 1000ULL) / f;
+    }
+    return (uint64_t)GetTickCount64();
+#elif OPT_TIER_POSIX
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)time(NULL) * 1000ULL;
+#else
+    clock_t c = clock();
+    if (c == (clock_t)-1) return (uint64_t)time(NULL) * 1000ULL;
+    return (uint64_t)(((double)c * 1000.0) / (double)CLOCKS_PER_SEC);
+#endif
+}
+
+int opt_mkdir_simple(const char *path)
+{
+    if (!path || !*path) return 0;
+#if OPT_TIER_WIN32
+    if (_mkdir(path) == 0) return 1;
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#elif OPT_TIER_POSIX
+    if (mkdir(path, 0755) == 0) return 1;
+    return errno == EEXIST;
+#else
+    (void)path;
+    return 1;
+#endif
+}
+
+int opt_write_file_atomic(const char *path, const char *data, size_t len)
+{
+    char tmp_path[512];
+    FILE *fp;
+    unsigned long seq;
+    unsigned long pid = 0;
+
+    if (!path || !*path || (!data && len > 0)) return 0;
+    seq = ++g_atomic_seq;
+#if OPT_TIER_WIN32
+    pid = (unsigned long)GetCurrentProcessId();
+#elif OPT_TIER_POSIX
+    pid = (unsigned long)getpid();
+#else
+    pid = (unsigned long)time(NULL);
+#endif
+
+    snprintf(tmp_path, sizeof(tmp_path), "%s.%lu.%lu.tmp", path, pid, seq);
+    fp = fopen(tmp_path, "wb");
+    if (!fp) return 0;
+    if (len > 0 && fwrite(data, 1, len, fp) != len) {
+        fclose(fp);
+        remove(tmp_path);
+        return 0;
+    }
+    if (fflush(fp) != 0) {
+        fclose(fp);
+        remove(tmp_path);
+        return 0;
+    }
+    fclose(fp);
+
+#if OPT_TIER_WIN32
+    {
+        DWORD attrs = GetFileAttributesA(path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) {
+            SetFileAttributesA(path, attrs & ~FILE_ATTRIBUTE_READONLY);
+        }
+        if (MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return 1;
+        }
+        remove(tmp_path);
+        return 0;
+    }
+#else
+    if (rename(tmp_path, path) == 0) return 1;
+    remove(path);
+    if (rename(tmp_path, path) == 0) return 1;
+    remove(tmp_path);
+    return 0;
+#endif
+}

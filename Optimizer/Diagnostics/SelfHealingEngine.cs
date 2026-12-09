@@ -20,11 +20,6 @@ namespace Optimizer {
     internal static class SelfHealingEngine {
         const int MaxIncidentHistory = 120;
         const int WatchdogIntervalMs = 45000;
-        const int GR_GDIOBJECTS = 0;
-        const int GR_USEROBJECTS = 1;
-
-        [DllImport("user32.dll")]
-        static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 
         static readonly object _sync = new object();
         static readonly List<RuntimeIncident> _incidents = new List<RuntimeIncident>();
@@ -140,21 +135,11 @@ namespace Optimizer {
 
         internal static void GetProcessHealthMetrics(out long workingSetMb, out uint gdiHandles, out uint userHandles, out int threadCount)
         {
-            workingSetMb = 0;
-            gdiHandles = 0;
-            userHandles = 0;
-            threadCount = 0;
-            try
-            {
-                using (Process p = Process.GetCurrentProcess())
-                {
-                    workingSetMb = p.WorkingSet64 / (1024L * 1024L);
-                    gdiHandles = GetGuiResources(p.Handle, GR_GDIOBJECTS);
-                    userHandles = GetGuiResources(p.Handle, GR_USEROBJECTS);
-                    threadCount = p.Threads.Count;
-                }
-            }
-            catch { }
+            ProcessHandleMetrics m = PlatformManager.Adapter.GetProcessHandleMetrics();
+            workingSetMb = m.WorkingSetMb;
+            gdiHandles = (uint)Math.Max(0, PlatformManager.IsWindows ? m.GdiHandles : m.OpenHandlesOrFds);
+            userHandles = (uint)Math.Max(0, m.UserHandles);
+            threadCount = m.ThreadCount;
         }
 
         /// <summary>
@@ -516,12 +501,7 @@ namespace Optimizer {
                 List<RuntimeIncident> copy;
                 lock (_sync) copy = _incidents.ToList();
                 string json = JsonConvert.SerializeObject(copy, Formatting.Indented);
-                string tmp = HealthHistoryFile + ".tmp";
-                File.WriteAllText(tmp, json, new UTF8Encoding(false));
-                if (File.Exists(HealthHistoryFile))
-                    File.Replace(tmp, HealthHistoryFile, null);
-                else
-                    File.Move(tmp, HealthHistoryFile);
+                RollbackManager.WriteFileAtomically(HealthHistoryFile, new UTF8Encoding(false).GetBytes(json));
             }
             catch { }
         }

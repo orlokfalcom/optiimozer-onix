@@ -349,6 +349,11 @@ namespace Optimizer {
                     rightBadge = "Fixing...";
                     rightColor = p.AccentText;
                 }
+                else if (f.Status == FaultStatus.Simulated)
+                {
+                    rightBadge = "Dry-Run";
+                    rightColor = p.AccentText;
+                }
                 else if (f.Status == FaultStatus.Failed)
                 {
                     rightBadge = "Failed";
@@ -409,6 +414,7 @@ namespace Optimizer {
                 case FaultCategory.RegistryAndShell: return "Registry";
                 case FaultCategory.SystemIntegrity: return "System";
                 case FaultCategory.StorageAndCache: return "Storage";
+                case FaultCategory.PosixSystem: return "POSIX";
                 default: return cat.ToString();
             }
         }

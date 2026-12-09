@@ -111,9 +111,11 @@ namespace Optimizer {
             CoreHelper.Deploy();
             SelfHealingEngine.Initialize();
 
-            if (switches.Length == 1)
+            if (switches.Length >= 1)
             {
-                string arg = switches[0].Trim().ToLowerInvariant();
+                string rawFirst = switches[0].Trim();
+                string arg = rawFirst.ToLowerInvariant();
+                DiagnosticScanOptions scanOpts = ParseScanOptions(switches);
 
                 // UNSAFE mode switch (allows running on Windows Server 2008+)
                 if (arg == "/unsafe")
@@ -134,9 +136,9 @@ namespace Optimizer {
                     SILENT_MODE = true;
                     LoadSettings();
                     string outputPath = arg.StartsWith("/diagnose=")
-                        ? switches[0].Trim().Substring("/diagnose=".Length).Trim('"')
+                        ? rawFirst.Substring("/diagnose=".Length).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "DiagnosticReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
-                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
                     FaultDetectionEngine.ExportReport(report, outputPath);
                     Environment.Exit(report.CriticalCount > 0 ? 2 : 0);
                     return;
@@ -147,13 +149,27 @@ namespace Optimizer {
                     SILENT_MODE = true;
                     LoadSettings();
                     string outputPath = arg.StartsWith("/autofix=")
-                        ? switches[0].Trim().Substring("/autofix=".Length).Trim('"')
+                        ? rawFirst.Substring("/autofix=".Length).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "AutoFixReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
-                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
-                    FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings).GetAwaiter().GetResult();
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
+                    FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings, null, default(CancellationToken), scanOpts.DryRun).GetAwaiter().GetResult();
                     DiagnosticReport updated = FaultDetectionEngine.BuildReport(report.Findings, report.ScanDurationMs);
+                    updated.FastMode = scanOpts.FastMode;
+                    updated.DryRun = scanOpts.DryRun;
+                    updated.WorkerCount = report.WorkerCount;
+                    updated.ProbeTimings = report.ProbeTimings;
                     FaultDetectionEngine.ExportReport(updated, outputPath);
                     Environment.Exit(0);
+                    return;
+                }
+
+                if (arg.StartsWith("/apply="))
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string templatePath = rawFirst.Substring("/apply=".Length).Trim('"');
+                    bool ok = UniversalConfigRunner.ApplyFile(templatePath, scanOpts.DryRun);
+                    Environment.Exit(ok ? 0 : 1);
                     return;
                 }
 
@@ -237,7 +253,7 @@ namespace Optimizer {
                 if (arg.StartsWith("/config="))
                 {
                     UNSAFE_MODE = true;
-                    string fileName = arg.Replace("/config=", string.Empty);
+                    string fileName = rawFirst.Substring("/config=".Length).Trim('"');
 
                     if (!File.Exists(fileName))
                     {
@@ -264,12 +280,40 @@ namespace Optimizer {
                     LoadSettings();
                     SilentOps.ProcessAllActions();
                     OptionsHelper.SaveSettings();
+                    Environment.Exit(0);
+                    return;
                 }
+
+                // Fallback for unrecognized CLI arguments
+                FluentMessageBox.Show(_argInvalidMsg + "\n\nUnrecognized argument: " + rawFirst, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Environment.Exit(1);
+                return;
             }
             else
             {
                 StartMainForm();
             }
+        }
+
+        static DiagnosticScanOptions ParseScanOptions(string[] switches)
+        {
+            DiagnosticScanOptions opts = DiagnosticScanOptions.Default;
+            if (switches == null) return opts;
+            foreach (string s in switches)
+            {
+                if (string.IsNullOrWhiteSpace(s)) continue;
+                string lower = s.Trim().ToLowerInvariant();
+                if (lower == "--fast" || lower == "/fast") opts.FastMode = true;
+                else if (lower == "--dry-run" || lower == "/dry-run") opts.DryRun = true;
+                else if (lower.StartsWith("--parallel=") || lower.StartsWith("/parallel="))
+                {
+                    string num = lower.Substring(lower.IndexOf('=') + 1);
+                    int p;
+                    if (int.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out p) && p > 0)
+                        opts.MaxParallelism = p;
+                }
+            }
+            return opts;
         }
 
         private static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
