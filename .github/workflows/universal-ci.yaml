@@ -25,6 +25,8 @@ jobs:
           ./optimizer-uni capabilities --json
           ./optimizer-uni hardware --json
           ./optimizer-uni autofix --dry-run --fast --json
+          ./optimizer-uni metrics --fast
+          ./optimizer-uni watch --cycles=1 --interval=1 --fast --json
           ./optimizer-uni apply ../templates/template-universal.json --dry-run --json
 
       - name: Build & Test Windows MSVC (Native + Bare C99 + Unit Tests)
@@ -39,6 +41,8 @@ jobs:
           optimizer-uni.exe hardware --json
           optimizer-uni.exe diagnose --fast --parallel=4 --json
           optimizer-uni.exe autofix --dry-run --fast --json
+          optimizer-uni.exe metrics --fast
+          optimizer-uni.exe watch --cycles=1 --interval=1 --fast --json
           optimizer-uni.exe apply ..\templates\template-universal.json --dry-run --json
           optimizer-uni-bare.exe info --json
           optimizer-uni-bare.exe diagnose --fast --json

@@ -71,13 +71,110 @@ static void test_validators_and_shell_quote(void)
 
 static void test_auth_token_and_const_time(void)
 {
-    char t1[64], t2[64];
+    char t1[64], t2[64], t32[33];
     opt_generate_ephemeral_token(t1, sizeof(t1));
     opt_generate_ephemeral_token(t2, sizeof(t2));
-    OPT_ASSERT(strlen(t1) == 32, "ephemeral token is 32 hex chars");
+    opt_generate_ephemeral_token(t32, sizeof(t32));
+    OPT_ASSERT(strlen(t1) == 48, "192-bit ephemeral token is 48 hex chars when cap >= 49");
+    OPT_ASSERT(strlen(t32) == 32, "128-bit ephemeral token is 32 hex chars when cap == 33");
+    OPT_ASSERT(strcmp(t1, t2) != 0, "consecutive ephemeral tokens are unique");
     OPT_ASSERT(opt_const_time_eq(t1, t1) == 1, "const_time_eq matches identical token");
-    OPT_ASSERT(opt_const_time_eq(t1, "00000000000000000000000000000000") == 0, "const_time_eq rejects different token");
+    OPT_ASSERT(opt_const_time_eq(t1, "000000000000000000000000000000000000000000000000") == 0, "const_time_eq rejects different token");
     OPT_ASSERT(opt_const_time_eq(t1, "short") == 0, "const_time_eq rejects different length");
+}
+
+static void test_url_and_ssh_security(void)
+{
+    OptParsedUrl u;
+    OPT_ASSERT(opt_parse_http_url("http://127.0.0.1:8787/api/diagnose", &u) == 1, "parse valid http URL with port and path");
+    OPT_ASSERT(strcmp(u.host, "127.0.0.1") == 0 && u.port == 8787 && strcmp(u.path, "/api/diagnose") == 0 && u.is_https == 0, "parsed http URL fields match");
+    OPT_ASSERT(opt_parse_http_url("https://node1.example.com", &u) == 1 && u.port == 443 && u.is_https == 1 && strcmp(u.path, "/") == 0, "parse https URL defaults");
+    OPT_ASSERT(opt_parse_http_url("file:///etc/passwd", &u) == 0, "rejects file:// scheme");
+    OPT_ASSERT(opt_parse_http_url("http://127.0.0.1:8787/a\r\nX-Evil: 1", &u) == 0, "rejects CRLF injection in URL");
+    OPT_ASSERT(opt_parse_http_url("http://127.0.0.1:99999/", &u) == 0, "rejects out-of-range port");
+    OPT_ASSERT(opt_parse_http_url("http://127.0.0.1:0/", &u) == 0, "rejects port 0");
+    OPT_ASSERT(opt_parse_http_url("http://bad host:80/", &u) == 0, "rejects whitespace in URL");
+    OPT_ASSERT(opt_parse_http_url("http://bad;host:80/", &u) == 0, "rejects semicolon in URL host");
+
+    OPT_ASSERT(opt_is_safe_ssh_target("root@10.0.0.5") == 1, "accepts valid user@ip SSH target");
+    OPT_ASSERT(opt_is_safe_ssh_target("ops@prod-web-01.internal") == 1, "accepts valid user@fqdn SSH target");
+    OPT_ASSERT(opt_is_safe_ssh_target("-oProxyCommand=id") == 0, "rejects SSH leading-dash option injection");
+    OPT_ASSERT(opt_is_safe_ssh_target("user@-oProxyCommand=id") == 0, "rejects SSH host leading-dash injection");
+    OPT_ASSERT(opt_is_safe_ssh_target("root@host;whoami") == 0, "rejects semicolon in SSH target");
+    OPT_ASSERT(opt_is_safe_ssh_target("a@b@c") == 0, "rejects double @ in SSH target");
+}
+
+static void test_diag_diff_and_prometheus(void)
+{
+    OptPlatformInfo info;
+    OptHardwareInfo hw;
+    OptDiagReport base, curr;
+    OptDiagDiff diff;
+    char pbuf[4096];
+    OptBuf b;
+
+    opt_detect_platform(&info);
+    opt_detect_hardware(&info, &hw);
+    memset(&base, 0, sizeof(base));
+    memset(&curr, 0, sizeof(curr));
+
+    base.health_score = 74;
+    base.finding_count = 2;
+    opt_str_copy(base.findings[0].rule_id, 48, "OLD_RESOLVED");
+    opt_str_copy(base.findings[1].rule_id, 48, "PERSISTENT_RULE");
+
+    curr.health_score = 92;
+    curr.finding_count = 2;
+    curr.warning_count = 1;
+    opt_str_copy(curr.findings[0].rule_id, 48, "PERSISTENT_RULE");
+    opt_str_copy(curr.findings[1].rule_id, 48, "BRAND_NEW_RULE");
+    curr.probe_count = 1;
+    opt_str_copy(curr.probes[0].probe_id, 32, "UNI_CLOCK");
+    curr.probes[0].duration_ms = 3;
+
+    opt_diag_diff(&base, &curr, &diff);
+    OPT_ASSERT(diff.score_delta == 18, "diag_diff calculates positive score delta");
+    OPT_ASSERT(diff.new_count == 1 && strcmp(diff.new_rules[0], "BRAND_NEW_RULE") == 0, "diag_diff detects new rule");
+    OPT_ASSERT(diff.resolved_count == 1 && strcmp(diff.resolved_rules[0], "OLD_RESOLVED") == 0, "diag_diff detects resolved rule");
+
+    opt_buf_init(&b, pbuf, sizeof(pbuf));
+    opt_diag_format_prometheus(&info, &hw, &curr, &b);
+    OPT_ASSERT(!b.truncated, "prometheus metrics fit cleanly");
+    OPT_ASSERT(strstr(b.data, "# TYPE optimizer_health_score gauge") != NULL, "prometheus has health_score metric");
+    OPT_ASSERT(strstr(b.data, "optimizer_probe_duration_ms{probe=\"UNI_CLOCK\"") != NULL, "prometheus has per-probe duration");
+}
+
+static void test_fleet_report_formatting(void)
+{
+    OptFleetReport rep;
+    char jbuf[4096], mbuf[4096];
+    OptBuf jb, mb;
+
+    memset(&rep, 0, sizeof(rep));
+    rep.node_count = 2;
+    rep.reachable_count = 1;
+    rep.avg_health_score = 96;
+    rep.min_health_score = 96;
+    rep.total_warning = 1;
+    opt_str_copy(rep.nodes[0].target, 160, "http://127.0.0.1:8787");
+    opt_str_copy(rep.nodes[0].transport, 16, "http");
+    rep.nodes[0].reachable = 1;
+    rep.nodes[0].http_status = 200;
+    rep.nodes[0].health_score = 96;
+    opt_str_copy(rep.nodes[0].platform, 48, "Windows");
+    opt_str_copy(rep.nodes[1].target, 160, "ops@linux-box");
+    opt_str_copy(rep.nodes[1].transport, 16, "ssh");
+    rep.nodes[1].reachable = 0;
+    opt_str_copy(rep.nodes[1].error, 160, "Timeout");
+
+    opt_buf_init(&jb, jbuf, sizeof(jbuf));
+    opt_fleet_format_json(&rep, &jb);
+    OPT_ASSERT(!jb.truncated && jb.data[0] == '{' && jb.data[jb.len - 1] == '}', "fleet JSON well-formed");
+    OPT_ASSERT(strstr(jb.data, "\"avgHealthScore\":96") != NULL, "fleet JSON includes avgHealthScore");
+
+    opt_buf_init(&mb, mbuf, sizeof(mbuf));
+    opt_fleet_format_markdown(&rep, &mb);
+    OPT_ASSERT(strstr(mb.data, "# Optimizer Universal Fleet Report") != NULL, "fleet Markdown header present");
 }
 
 static void test_atomic_write_and_rollback(void)
@@ -140,6 +237,9 @@ int main(void)
     test_hosts_parser();
     test_validators_and_shell_quote();
     test_auth_token_and_const_time();
+    test_url_and_ssh_security();
+    test_diag_diff_and_prometheus();
+    test_fleet_report_formatting();
     test_atomic_write_and_rollback();
     test_parallel_diag_and_json();
 

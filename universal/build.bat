@@ -14,7 +14,7 @@ if errorlevel 1 (
     )
 )
 
-set CORE_SRCS=src\opt_util.c src\opt_platform.c src\opt_diag.c src\opt_modules.c src\opt_tui.c src\opt_server.c
+set CORE_SRCS=src\opt_util.c src\opt_platform.c src\opt_diag.c src\opt_modules.c src\opt_fleet.c src\opt_tui.c src\opt_server.c
 set LIBS=ws2_32.lib advapi32.lib psapi.lib user32.lib
 
 echo [BUILD] Compiling native Windows binary (optimizer-uni.exe)...

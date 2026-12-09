@@ -2,7 +2,7 @@
 set -eu
 
 CC="${CC:-cc}"
-CORE_SRCS="src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_tui.c src/opt_server.c"
+CORE_SRCS="src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_fleet.c src/opt_tui.c src/opt_server.c"
 
 echo "[BUILD] Compiling native POSIX binary (optimizer-uni)..."
 $CC -std=c99 -O2 -Wall -Wextra -o optimizer-uni $CORE_SRCS src/opt_main.c -lpthread

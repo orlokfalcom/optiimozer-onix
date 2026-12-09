@@ -12,6 +12,7 @@ set(OPT_CORE_SOURCES
     src/opt_platform.c
     src/opt_diag.c
     src/opt_modules.c
+    src/opt_fleet.c
     src/opt_tui.c
     src/opt_server.c
 )

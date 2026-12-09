@@ -20,18 +20,27 @@ static void print_usage(void)
     printf("  ping [host]              Ping an IP or hostname\n");
     printf("  rollback [list|restore]  List or restore last atomic rollback checkpoint\n");
     printf("  apply <template.json>    Apply Schema v2 universal automation template\n");
+    printf("  watch                    Continuous self-healing watchdog monitor with delta diff\n");
+    printf("  fleet <scan|autofix>     Orchestrate remote HTTP/SSH Optimizer agents across OSes\n");
+    printf("  metrics                  Export Prometheus/OpenMetrics system & diagnostic telemetry\n");
     printf("  tui                      Launch interactive ANSI/VT100 terminal interface\n");
-    printf("  serve                    Start embedded HTTP/1.1 Web Dashboard server\n\n");
+    printf("  serve                    Start hardened HTTP/1.1 Web Dashboard & API server\n\n");
     printf("Flags:\n");
     printf("  --json                   Output structured JSON\n");
-    printf("  --export=<file.json|.md> Export diagnostic report\n");
+    printf("  --export=<file.json|.md|.prom>  Export diagnostic report\n");
     printf("  --fast                   Skip heavy probes for sub-second scan\n");
     printf("  --parallel=N             Limit concurrent diagnostic workers (1..8)\n");
     printf("  --dry-run                Simulate repairs without modifying the system\n");
+    printf("  --interval=60            Watchdog polling interval in seconds\n");
+    printf("  --cycles=N               Stop watchdog after N cycles (0 = infinite)\n");
+    printf("  --threshold=85           Health score threshold for watchdog alerts/autofix\n");
+    printf("  --autofix                Enable safe automatic remediation in 'watch' mode\n");
+    printf("  --nodes=<url1,url2>      Comma-separated HTTP agent URLs for 'fleet'\n");
+    printf("  --ssh=<u@h1,u@h2>        Comma-separated SSH agent targets for 'fleet'\n");
     printf("  --host=127.0.0.1         Bind address for 'serve' (0.0.0.0 auto-enables --auth)\n");
     printf("  --port=8787              TCP port for 'serve'\n");
-    printf("  --auth                   Enable ephemeral bearer token auth on 'serve'\n");
-    printf("  --token=<secret>         Use explicit bearer token on 'serve'\n");
+    printf("  --auth                   Enable 192-bit CSPRNG ephemeral bearer token on 'serve'\n");
+    printf("  --token=<secret>         Use explicit bearer token on 'serve' or 'fleet'\n");
     printf("  --version, --help        Show version or help\n");
 }
 
@@ -39,9 +48,12 @@ int main(int argc, char **argv)
 {
     OptPlatformInfo info;
     int as_json = 0, dry_run = 0, fast_mode = 0, parallel = 0, port = 8787, require_auth = 0;
+    int watch_interval = 30, watch_cycles = 0, watch_threshold = 85, watch_autofix = 0;
     const char *export_path = NULL;
     const char *bind_host = "127.0.0.1";
     const char *auth_token = NULL;
+    const char *fleet_nodes = NULL;
+    const char *fleet_ssh = NULL;
     char *pos_args[32];
     int pos_count = 0, i;
 
@@ -53,8 +65,14 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--dry-run") == 0) dry_run = 1;
         else if (strcmp(a, "--fast") == 0) fast_mode = 1;
         else if (strcmp(a, "--auth") == 0) require_auth = 1;
+        else if (strcmp(a, "--autofix") == 0) watch_autofix = 1;
         else if (strncmp(a, "--token=", 8) == 0) { auth_token = a + 8; require_auth = 1; }
         else if (strncmp(a, "--parallel=", 11) == 0) parallel = atoi(a + 11);
+        else if (strncmp(a, "--interval=", 11) == 0) watch_interval = atoi(a + 11);
+        else if (strncmp(a, "--cycles=", 9) == 0) watch_cycles = atoi(a + 9);
+        else if (strncmp(a, "--threshold=", 12) == 0) watch_threshold = atoi(a + 12);
+        else if (strncmp(a, "--nodes=", 8) == 0) fleet_nodes = a + 8;
+        else if (strncmp(a, "--ssh=", 6) == 0) fleet_ssh = a + 6;
         else if (strncmp(a, "--export=", 9) == 0) export_path = a + 9;
         else if (strncmp(a, "--host=", 7) == 0) bind_host = a + 7;
         else if (strncmp(a, "--port=", 7) == 0) port = atoi(a + 7);
@@ -156,6 +174,37 @@ int main(int argc, char **argv)
                 puts(b.data);
                 return 0;
             }
+        }
+
+        if (strcmp(cmd, "watch") == 0) {
+            OptScanOptions opts;
+            opts.fast_mode = fast_mode;
+            opts.dry_run = dry_run;
+            opts.max_workers = parallel;
+            return opt_run_watch(&info, &opts, watch_interval, watch_cycles, watch_threshold, watch_autofix, as_json);
+        }
+        if (strcmp(cmd, "fleet") == 0) {
+            return opt_cmd_fleet(&info, pos_count - 1, pos_args + 1, fleet_nodes, fleet_ssh, auth_token, fast_mode, dry_run, as_json);
+        }
+        if (strcmp(cmd, "metrics") == 0) {
+            OptScanOptions opts;
+            OptDiagReport report;
+            OptHardwareInfo hw;
+            char *pbuf = (char *)malloc(32768);
+            if (!pbuf) return 1;
+            opts.fast_mode = fast_mode;
+            opts.dry_run = 0;
+            opts.max_workers = parallel;
+            opt_detect_hardware(&info, &hw);
+            opt_diag_scan(&info, &opts, &report);
+            {
+                OptBuf b;
+                opt_buf_init(&b, pbuf, 32768);
+                opt_diag_format_prometheus(&info, &hw, &report, &b);
+                fputs(b.data, stdout);
+            }
+            free(pbuf);
+            return 0;
         }
 
         if (strcmp(cmd, "tui") == 0) return opt_run_tui(&info);

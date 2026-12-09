@@ -56,19 +56,55 @@ static int send_all(OptSocket s, const char *data, size_t len)
 
 static void send_http(OptSocket s, int status, const char *status_text, const char *content_type, const char *body, size_t body_len)
 {
-    char header[512];
+    char header[768];
     int hlen = snprintf(header, sizeof(header),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %lu\r\n"
         "X-Content-Type-Options: nosniff\r\n"
         "X-Frame-Options: DENY\r\n"
+        "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\n"
+        "Permissions-Policy: geolocation=(), microphone=(), camera=()\r\n"
         "Referrer-Policy: no-referrer\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
         status, status_text, content_type, (unsigned long)body_len);
     if (hlen > 0) send_all(s, header, (size_t)hlen);
     if (body && body_len > 0) send_all(s, body, body_len);
+}
+
+/* Lightweight per-IP sliding window rate limiter (60 API reqs / 10s per IP) */
+typedef struct {
+    uint32_t ip_addr;
+    uint64_t window_start_ms;
+    int count;
+} RateBucket;
+
+static RateBucket g_rate_buckets[32];
+
+static int check_rate_limit(uint32_t client_ip)
+{
+    uint64_t now = opt_now_ms();
+    int i, empty = -1, oldest = 0;
+    for (i = 0; i < 32; i++) {
+        if (g_rate_buckets[i].ip_addr == client_ip && g_rate_buckets[i].window_start_ms != 0) {
+            if (now - g_rate_buckets[i].window_start_ms >= 10000ULL) {
+                g_rate_buckets[i].window_start_ms = now;
+                g_rate_buckets[i].count = 1;
+                return 1;
+            }
+            if (g_rate_buckets[i].count >= 60) return 0;
+            g_rate_buckets[i].count++;
+            return 1;
+        }
+        if (g_rate_buckets[i].window_start_ms == 0 && empty < 0) empty = i;
+        if (g_rate_buckets[i].window_start_ms < g_rate_buckets[oldest].window_start_ms) oldest = i;
+    }
+    i = (empty >= 0) ? empty : oldest;
+    g_rate_buckets[i].ip_addr = client_ip;
+    g_rate_buckets[i].window_start_ms = now;
+    g_rate_buckets[i].count = 1;
+    return 1;
 }
 
 /* XSS-safe Dashboard UI: uses createElement + textContent exclusively (zero innerHTML) */
@@ -108,10 +144,14 @@ static const char g_dashboard_html[] =
 "</div>"
 "<div class=\"card\"><h3>Findings</h3><div id=\"findings\"></div></div>"
 "<div class=\"card\"><h3>Probe Telemetry</h3><div id=\"probes\"></div></div>"
+"<div class=\"card\"><h3>Multi-Node Fleet Orchestrator</h3>"
+"<div style=\"margin-bottom:10px\"><input id=\"fnodes\" style=\"width:440px\" placeholder=\"http://127.0.0.1:8787,http://10.0.0.2:8787\">"
+"<button id=\"b-fscan\" class=\"sec\">Scan Fleet</button><button id=\"b-ffix\" class=\"sec\">Simulate Fleet Fix</button></div>"
+"<div id=\"fleet\"></div></div>"
 "<div class=\"card\"><h3>Rollback Checkpoints</h3><div id=\"rollbacks\"></div></div>"
 "</div><script>"
 "function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n;}"
-"function hdrs(isPost){const h={};if(isPost)h['X-Optimizer-Request']='1';const t=document.getElementById('tok').value.trim();if(t)h['Authorization']='Bearer '+t;return h;}"
+"function hdrs(isPost,extra){const h=Object.assign({},extra||{});if(isPost)h['X-Optimizer-Request']='1';const t=document.getElementById('tok').value.trim();if(t)h['Authorization']='Bearer '+t;return h;}"
 "function renderReport(r){"
 "document.getElementById('s-plat').textContent=r.platform;"
 "document.getElementById('s-score').textContent=r.healthScore+'/100';"
@@ -125,9 +165,13 @@ static const char g_dashboard_html[] =
 "const pl=document.getElementById('probes');pl.replaceChildren();"
 "(r.probes||[]).forEach(p=>{pl.appendChild(el('div','row',p.name+' — '+(p.skipped?('Skipped: '+p.skipReason):(p.durationMs+' ms ('+p.findings+' finding(s))'))));});"
 "}"
-"async function api(url,method){document.getElementById('status').textContent='Running '+url+'...';"
-"const res=await fetch(url,{method:method||'GET',headers:hdrs(method==='POST')});const j=await res.json();"
+"function renderFleet(f){const box=document.getElementById('fleet');box.replaceChildren();"
+"box.appendChild(el('div','row','Fleet Health: avg '+f.avgHealthScore+'/100 (min '+f.minHealthScore+') — '+f.reachableCount+'/'+f.nodeCount+' reachable ('+f.durationMs+' ms)'));"
+"(f.nodes||[]).forEach(n=>{box.appendChild(el('div','row',n.target+' ['+(n.platform||'?')+'] — '+(n.reachable?('Score '+n.healthScore+'/100, '+n.criticalCount+' crit, '+n.latencyMs+' ms'):('OFFLINE: '+n.error))));});}"
+"async function api(url,method,extra){document.getElementById('status').textContent='Running '+url+'...';"
+"const res=await fetch(url,{method:method||'GET',headers:hdrs(method==='POST',extra)});const j=await res.json();"
 "if(j.healthScore!==undefined)renderReport(j);"
+"if(j.nodes!==undefined)renderFleet(j);"
 "if(j.cpuCores!==undefined)document.getElementById('s-hw').textContent=j.cpuCores+'C / '+j.ramTotalMb+'MB';"
 "if(j.checkpoints){const rl=document.getElementById('rollbacks');rl.replaceChildren();"
 "if(j.checkpoints.length===0)rl.appendChild(el('div','row','No rollback checkpoints.'));"
@@ -139,6 +183,8 @@ static const char g_dashboard_html[] =
 "document.getElementById('b-fix').onclick=()=>api('/api/autofix','POST');"
 "document.getElementById('b-dns').onclick=()=>api('/api/dns/flush','POST');"
 "document.getElementById('b-rb').onclick=()=>api('/api/rollback','GET');"
+"document.getElementById('b-fscan').onclick=()=>api('/api/fleet/scan','POST',{'X-Optimizer-Nodes':document.getElementById('fnodes').value.trim()});"
+"document.getElementById('b-ffix').onclick=()=>api('/api/fleet/scan?action=autofix&dry=1','POST',{'X-Optimizer-Nodes':document.getElementById('fnodes').value.trim()});"
 "api('/api/hardware','GET');api('/api/diagnose?fast=1','GET');api('/api/rollback','GET');"
 "</script></body></html>";
 
@@ -172,7 +218,23 @@ static int verify_auth_token(const char *req, const char *expected_token)
     return opt_const_time_eq(supplied, expected_token);
 }
 
-static void handle_client(OptSocket client, const OptPlatformInfo *info, const char *auth_token)
+static void extract_header_value(const char *req, const char *header_prefix, char *out, size_t cap)
+{
+    const char *p;
+    size_t i = 0;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    p = opt_str_istr(req, header_prefix);
+    if (!p) return;
+    p += strlen(header_prefix);
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != '\r' && *p != '\n' && i + 1 < cap) {
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+}
+
+static void handle_client(OptSocket client, uint32_t client_ip, const OptPlatformInfo *info, const char *auth_token)
 {
     char req[4096];
     int n;
@@ -204,12 +266,48 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info, const c
         return;
     }
 
-    /* Enforce optional/ephemeral bearer token on all /api/* routes */
+    /* Unauthenticated minimal liveness probe for container/systemd healthchecks */
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/health") == 0) {
+        char hb[160];
+        OptBuf b;
+        opt_buf_init(&b, hb, sizeof(hb));
+        opt_buf_append_str(&b, "{\"status\":\"ok\",\"version\":");
+        opt_buf_append_json_str(&b, OPT_VERSION);
+        opt_buf_append_str(&b, "}");
+        send_http(client, 200, "OK", "application/json", b.data, b.len);
+        return;
+    }
+
+    /* Per-IP sliding-window rate limiter for all /api/* routes */
+    if (strncmp(path, "/api/", 5) == 0 && !check_rate_limit(client_ip)) {
+        send_http(client, 429, "Too Many Requests", "application/json", "{\"error\":\"Rate limit exceeded (60 req/10s)\"}", 43);
+        return;
+    }
+
+    /* Enforce optional/ephemeral bearer token on all protected /api/* routes */
     if (strncmp(path, "/api/", 5) == 0 && auth_token && *auth_token) {
         if (!verify_auth_token(req, auth_token)) {
             send_http(client, 401, "Unauthorized", "application/json", "{\"error\":\"Valid Bearer or X-Optimizer-Token required\"}", 54);
             return;
         }
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/metrics") == 0) {
+        OptScanOptions opts = { 1, 0, 4 };
+        OptDiagReport report;
+        OptHardwareInfo hw;
+        char *pbuf = (char *)malloc(32768);
+        if (!pbuf) { send_http(client, 500, "Internal Server Error", "text/plain", "OOM", 3); return; }
+        opt_detect_hardware(info, &hw);
+        opt_diag_scan(info, &opts, &report);
+        {
+            OptBuf b;
+            opt_buf_init(&b, pbuf, 32768);
+            opt_diag_format_prometheus(info, &hw, &report, &b);
+            send_http(client, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", b.data, b.len);
+        }
+        free(pbuf);
+        return;
     }
 
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/info") == 0) {
@@ -345,6 +443,38 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info, const c
         }
     }
 
+    if (strncmp(path, "/api/fleet/scan", 15) == 0) {
+        char nodes_hdr[1024];
+        OptFleetReport frep;
+        char *jbuf;
+        const char *action = strstr(path, "action=autofix") ? "autofix" : "scan";
+        int dry = strstr(path, "dry=1") != NULL ? 1 : 0;
+        if (strcmp(method, "POST") != 0) {
+            send_http(client, 405, "Method Not Allowed", "application/json", "{\"error\":\"POST required\"}", 25);
+            return;
+        }
+        if (!has_csrf_header(req)) {
+            send_http(client, 403, "Forbidden", "application/json", "{\"error\":\"Missing X-Optimizer-Request: 1 header\"}", 49);
+            return;
+        }
+        extract_header_value(req, "\nX-Optimizer-Nodes:", nodes_hdr, sizeof(nodes_hdr));
+        if (!nodes_hdr[0]) {
+            send_http(client, 400, "Bad Request", "application/json", "{\"error\":\"Missing X-Optimizer-Nodes header\"}", 44);
+            return;
+        }
+        opt_fleet_scan_targets(nodes_hdr, NULL, action, auth_token, 1, dry, &frep);
+        jbuf = (char *)malloc(32768);
+        if (!jbuf) { send_http(client, 500, "Internal Server Error", "application/json", "{\"error\":\"OOM\"}", 15); return; }
+        {
+            OptBuf b;
+            opt_buf_init(&b, jbuf, 32768);
+            opt_fleet_format_json(&frep, &b);
+            send_http(client, 200, "OK", "application/json", b.data, b.len);
+        }
+        free(jbuf);
+        return;
+    }
+
     send_http(client, 404, "Not Found", "application/json", "{\"error\":\"Not found\"}", 21);
 }
 
@@ -415,9 +545,17 @@ int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int po
     fflush(stdout);
 
     for (;;) {
-        OptSocket client = accept(srv, NULL, NULL);
+        struct sockaddr_in caddr;
+#if OPT_TIER_WIN32
+        int clen = (int)sizeof(caddr);
+#else
+        socklen_t clen = (socklen_t)sizeof(caddr);
+#endif
+        OptSocket client;
+        memset(&caddr, 0, sizeof(caddr));
+        client = accept(srv, (struct sockaddr *)&caddr, &clen);
         if (client == OPT_INVALID_SOCK) continue;
-        handle_client(client, info, active_token[0] ? active_token : NULL);
+        handle_client(client, (uint32_t)caddr.sin_addr.s_addr, info, active_token[0] ? active_token : NULL);
         opt_close_sock(client);
     }
 }

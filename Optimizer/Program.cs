@@ -167,6 +167,49 @@ namespace Optimizer {
                     return;
                 }
 
+                if (arg == "/metrics" || arg == "--metrics")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
+                    Console.Write(FaultDetectionEngine.FormatPrometheusMetrics(report));
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/watch" || arg == "--watch")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    int intervalSec = ParseIntSwitch(switches, "interval", 30);
+                    int maxCycles = ParseIntSwitch(switches, "cycles", 0);
+                    int threshold = ParseIntSwitch(switches, "threshold", 85);
+                    bool autoFix = switches.Any(s => string.Equals(s.Trim(), "--autofix", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/autofix", StringComparison.OrdinalIgnoreCase));
+                    DiagnosticReport prev = null;
+                    int cycle = 0;
+                    while (true)
+                    {
+                        cycle++;
+                        DiagnosticReport curr = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
+                        int fixedCount = 0;
+                        if (autoFix && (curr.HealthScore < threshold || curr.CriticalCount > 0))
+                        {
+                            fixedCount = FaultDetectionEngine.AutoFixAllSafeAsync(curr.Findings, null, default(CancellationToken), scanOpts.DryRun).GetAwaiter().GetResult();
+                            curr = FaultDetectionEngine.BuildReport(curr.Findings, curr.ScanDurationMs);
+                        }
+                        DiagnosticReportDiff diff = prev != null ? FaultDetectionEngine.CompareReports(prev, curr) : new DiagnosticReportDiff();
+                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                            "[Watch #{0}] Score: {1}/100 ({2:+#;-#;0}) | Crit: {3} Warn: {4} | New: {5} Resolved: {6} | AutoFixed: {7} | {8} ms",
+                            cycle, curr.HealthScore, diff.ScoreDelta, curr.CriticalCount, curr.WarningCount,
+                            diff.NewFindings.Count, diff.ResolvedFindings.Count, fixedCount, curr.ScanDurationMs));
+                        prev = curr;
+                        if (maxCycles > 0 && cycle >= maxCycles) break;
+                        Thread.Sleep(Math.Max(1, intervalSec) * 1000);
+                    }
+                    Environment.Exit(0);
+                    return;
+                }
+
                 if (arg == "/autofix" || arg == "--autofix" || arg.StartsWith("/autofix=") || arg.StartsWith("--autofix="))
                 {
                     SILENT_MODE = true;
@@ -436,6 +479,24 @@ namespace Optimizer {
         private static Assembly CurrentDomain_AssemblyResolve(object sender, ResolveEventArgs args)
         {
             return EmbeddedAssembly.Get(args.Name);
+        }
+
+        private static int ParseIntSwitch(string[] switches, string name, int fallback)
+        {
+            if (switches == null || string.IsNullOrEmpty(name)) return fallback;
+            string p1 = "--" + name + "=";
+            string p2 = "/" + name + "=";
+            foreach (string raw in switches)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string s = raw.Trim();
+                string val = null;
+                if (s.StartsWith(p1, StringComparison.OrdinalIgnoreCase)) val = s.Substring(p1.Length);
+                else if (s.StartsWith(p2, StringComparison.OrdinalIgnoreCase)) val = s.Substring(p2.Length);
+                if (val != null && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                    return parsed;
+            }
+            return fallback;
         }
     }
 }

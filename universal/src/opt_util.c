@@ -264,6 +264,94 @@ int opt_is_safe_path(const char *s)
     return len > 0;
 }
 
+int opt_is_safe_ssh_target(const char *s)
+{
+    const char *p = s;
+    size_t len = 0;
+    int at_count = 0;
+    if (!s || !*s || *s == '-') return 0; /* reject SSH option injection like -oProxyCommand=... */
+    for (; *p; p++, len++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '@') {
+            at_count++;
+            if (at_count > 1 || len == 0 || p[1] == '\0' || p[1] == '-') return 0;
+        } else if (!(isalnum(c) || c == '.' || c == '-' || c == '_' || c == ':')) {
+            return 0;
+        }
+        if (len >= 128) return 0;
+    }
+    return len > 0;
+}
+
+int opt_parse_http_url(const char *url, OptParsedUrl *out)
+{
+    const char *p, *host_start, *host_end, *path_start;
+    size_t host_len;
+    int port = 80;
+
+    if (!url || !*url || !out) return 0;
+    memset(out, 0, sizeof(*out));
+
+    /* Reject control characters, whitespace, or CRLF header injection */
+    for (p = url; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c == 0x7F) return 0;
+    }
+
+    if (strncmp(url, "http://", 7) == 0) {
+        out->is_https = 0;
+        port = 80;
+        host_start = url + 7;
+    } else if (strncmp(url, "https://", 8) == 0) {
+        out->is_https = 1;
+        port = 443;
+        host_start = url + 8;
+    } else {
+        return 0;
+    }
+
+    if (!*host_start || *host_start == '/' || *host_start == ':') return 0;
+
+    path_start = strchr(host_start, '/');
+    host_end = path_start ? path_start : (host_start + strlen(host_start));
+
+    /* Parse optional :port */
+    {
+        const char *colon = NULL;
+        const char *q;
+        for (q = host_start; q < host_end; q++) {
+            if (*q == ':') { colon = q; break; }
+            if (!(isalnum((unsigned char)*q) || *q == '.' || *q == '-')) return 0;
+        }
+        if (colon) {
+            long parsed_port = 0;
+            const char *d;
+            if (colon + 1 >= host_end) return 0;
+            for (d = colon + 1; d < host_end; d++) {
+                if (!isdigit((unsigned char)*d)) return 0;
+                parsed_port = parsed_port * 10 + (*d - '0');
+                if (parsed_port > 65535) return 0;
+            }
+            if (parsed_port <= 0 || parsed_port > 65535) return 0;
+            port = (int)parsed_port;
+            host_len = (size_t)(colon - host_start);
+        } else {
+            host_len = (size_t)(host_end - host_start);
+        }
+    }
+
+    if (host_len == 0 || host_len >= sizeof(out->host)) return 0;
+    memcpy(out->host, host_start, host_len);
+    out->host[host_len] = '\0';
+    out->port = port;
+    if (path_start && *path_start) {
+        opt_str_copy(out->path, sizeof(out->path), path_start);
+    } else {
+        opt_str_copy(out->path, sizeof(out->path), "/");
+    }
+    return 1;
+}
+
 void opt_shell_quote_posix(const char *src, char *dst, size_t dst_cap)
 {
     OptBuf b;
@@ -307,6 +395,26 @@ uint64_t opt_now_ms(void)
     clock_t c = clock();
     if (c == (clock_t)-1) return (uint64_t)time(NULL) * 1000ULL;
     return (uint64_t)(((double)c * 1000.0) / (double)CLOCKS_PER_SEC);
+#endif
+}
+
+void opt_sleep_ms(uint64_t ms)
+{
+    if (ms == 0) return;
+#if OPT_TIER_WIN32
+    Sleep((DWORD)(ms > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : ms));
+#elif OPT_TIER_POSIX
+    {
+        struct timespec ts;
+        ts.tv_sec = (time_t)(ms / 1000ULL);
+        ts.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+        nanosleep(&ts, NULL);
+    }
+#else
+    {
+        uint64_t end = opt_now_ms() + ms;
+        while (opt_now_ms() < end) { /* bare C99 busy-wait fallback */ }
+    }
 #endif
 }
 
@@ -395,7 +503,9 @@ int opt_const_time_eq(const char *a, const char *b)
 void opt_generate_ephemeral_token(char *out, size_t cap)
 {
     static const char hex[] = "0123456789abcdef";
-    unsigned char raw[16];
+    static unsigned long token_seq = 0;
+    unsigned char raw[24]; /* 192 bits of entropy when cap >= 49, or 128 bits when cap >= 33 */
+    size_t byte_len;
     int filled = 0;
     size_t i;
 
@@ -403,12 +513,13 @@ void opt_generate_ephemeral_token(char *out, size_t cap)
         if (out && cap > 0) out[0] = '\0';
         return;
     }
+    byte_len = (cap >= 49) ? 24 : 16;
 
 #if OPT_TIER_WIN32
     {
         HCRYPTPROV hprov = 0;
         if (CryptAcquireContextA(&hprov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT | CRYPT_SILENT)) {
-            if (CryptGenRandom(hprov, (DWORD)sizeof(raw), raw)) filled = 1;
+            if (CryptGenRandom(hprov, (DWORD)byte_len, raw)) filled = 1;
             CryptReleaseContext(hprov, 0);
         }
     }
@@ -416,23 +527,23 @@ void opt_generate_ephemeral_token(char *out, size_t cap)
     {
         FILE *fp = fopen("/dev/urandom", "rb");
         if (fp) {
-            if (fread(raw, 1, sizeof(raw), fp) == sizeof(raw)) filled = 1;
+            if (fread(raw, 1, byte_len, fp) == byte_len) filled = 1;
             fclose(fp);
         }
     }
 #endif
 
     if (!filled) {
-        uint64_t seed = opt_now_ms() ^ ((uint64_t)time(NULL) << 17) ^ (uint64_t)(uintptr_t)out;
-        for (i = 0; i < sizeof(raw); i++) {
+        uint64_t seed = opt_now_ms() ^ ((uint64_t)time(NULL) << 17) ^ (uint64_t)(uintptr_t)out ^ ((uint64_t)(++token_seq) * 0x9E3779B97F4A7C15ULL);
+        for (i = 0; i < byte_len; i++) {
             seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
             raw[i] = (unsigned char)((seed >> 32) & 0xFF);
         }
     }
 
-    for (i = 0; i < sizeof(raw); i++) {
+    for (i = 0; i < byte_len; i++) {
         out[i * 2] = hex[(raw[i] >> 4) & 0x0F];
         out[i * 2 + 1] = hex[raw[i] & 0x0F];
     }
-    out[32] = '\0';
+    out[byte_len * 2] = '\0';
 }

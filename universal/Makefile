@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra
 LDFLAGS ?= -lpthread
 
-CORE_SRCS = src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_tui.c src/opt_server.c
+CORE_SRCS = src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_fleet.c src/opt_tui.c src/opt_server.c
 SRCS = $(CORE_SRCS) src/opt_main.c
 TEST_SRCS = $(CORE_SRCS) tests/opt_tests.c
 TARGET = optimizer-uni

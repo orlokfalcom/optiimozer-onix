@@ -348,7 +348,7 @@ namespace Optimizer {
                 return;
             }
 
-            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 26 parallel diagnostic probes..."));
+            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 29 parallel diagnostic probes..."));
             if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry) SetDiagViewMode(DiagViewMode.All);
 
             _diagCts = new CancellationTokenSource();
@@ -361,6 +361,7 @@ namespace Optimizer {
 
             try
             {
+                DiagnosticReport previousReport = _diagLastReport;
                 DiagnosticReport report = await FaultDetectionEngine.ScanAllAsync(progress, _diagCts.Token, opts);
                 _diagLastReport = report;
                 _diagAllFindings.Clear();
@@ -368,6 +369,13 @@ namespace Optimizer {
 
                 ApplyDiagnosticsFilter();
                 UpdateDiagnosticsStats();
+                string deltaSuffix = string.Empty;
+                if (previousReport != null)
+                {
+                    DiagnosticReportDiff diff = FaultDetectionEngine.CompareReports(previousReport, report);
+                    deltaSuffix = string.Format(CultureInfo.InvariantCulture, " [Δ{0:+#;-#;0} | +{1} new / -{2} resolved]",
+                        diff.ScoreDelta, diff.NewFindings.Count, diff.ResolvedFindings.Count);
+                }
                 _diagStatus.Text = string.Format(
                     T("diagScanComplete", "Scan completed in {0:0.0}s ({4} workers, {5}) — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable)."),
                     report.ScanDurationMs / 1000.0,
@@ -375,7 +383,7 @@ namespace Optimizer {
                     report.Findings.Count,
                     report.Findings.Count(f => f.IsSafeAutoFix),
                     report.WorkerCount,
-                    report.PlatformFamily);
+                    report.PlatformFamily) + deltaSuffix;
             }
             catch (OperationCanceledException)
             {
@@ -516,7 +524,7 @@ namespace Optimizer {
             using (SaveFileDialog sfd = new SaveFileDialog())
             {
                 sfd.Title = T("diagExport", "Export Report");
-                sfd.Filter = "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json";
+                sfd.Filter = "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json|Prometheus Metrics (*.prom)|*.prom";
                 sfd.FileName = "Optimizer-DiagnosticReport-" + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".md";
                 if (sfd.ShowDialog() != DialogResult.OK) return;
 

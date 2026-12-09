@@ -162,6 +162,50 @@ typedef struct {
     int truncated;
 } OptBuf;
 
+typedef struct {
+    char host[128];
+    int port;
+    char path[256];
+    int is_https;
+} OptParsedUrl;
+
+typedef struct {
+    int score_delta;
+    int new_count;
+    int resolved_count;
+    char new_rules[16][48];
+    char resolved_rules[16][48];
+} OptDiagDiff;
+
+#define OPT_MAX_FLEET_NODES 32
+
+typedef struct {
+    char target[160];
+    char transport[16]; /* "http" or "ssh" */
+    int reachable;
+    int http_status;
+    int health_score;
+    int critical_count;
+    int warning_count;
+    int fixed_count;
+    uint64_t latency_ms;
+    char platform[48];
+    char hostname[128];
+    char error[160];
+} OptFleetNodeResult;
+
+typedef struct {
+    int node_count;
+    int reachable_count;
+    int avg_health_score;
+    int min_health_score;
+    int total_critical;
+    int total_warning;
+    int total_fixed;
+    uint64_t total_duration_ms;
+    OptFleetNodeResult nodes[OPT_MAX_FLEET_NODES];
+} OptFleetReport;
+
 /* Utility functions (opt_util.c) */
 void opt_buf_init(OptBuf *b, char *storage, size_t cap);
 void opt_buf_append_str(OptBuf *b, const char *s);
@@ -176,8 +220,11 @@ int opt_is_valid_ipv6(const char *s);
 int opt_is_valid_ip(const char *s);
 int opt_is_safe_ident(const char *s);
 int opt_is_safe_path(const char *s);
+int opt_is_safe_ssh_target(const char *s);
+int opt_parse_http_url(const char *url, OptParsedUrl *out);
 void opt_shell_quote_posix(const char *src, char *dst, size_t dst_cap);
 uint64_t opt_now_ms(void);
+void opt_sleep_ms(uint64_t ms);
 int opt_write_file_atomic(const char *path, const char *data, size_t len);
 int opt_mkdir_simple(const char *path);
 void opt_generate_ephemeral_token(char *out, size_t cap);
@@ -196,13 +243,22 @@ int opt_file_exists(const char *path);
 /* Diagnostics & Rollback (opt_diag.c) */
 void opt_diag_scan(const OptPlatformInfo *info, const OptScanOptions *opts, OptDiagReport *report);
 int opt_diag_autofix(const OptPlatformInfo *info, OptDiagReport *report, int dry_run);
+void opt_diag_diff(const OptDiagReport *baseline, const OptDiagReport *current, OptDiagDiff *diff);
 void opt_diag_format_json(const OptPlatformInfo *info, const OptDiagReport *report, OptBuf *out);
 void opt_diag_format_markdown(const OptPlatformInfo *info, const OptDiagReport *report, OptBuf *out);
+void opt_diag_format_prometheus(const OptPlatformInfo *info, const OptHardwareInfo *hw, const OptDiagReport *report, OptBuf *out);
 int opt_diag_export(const OptPlatformInfo *info, const OptDiagReport *report, const char *path);
+int opt_run_watch(const OptPlatformInfo *info, const OptScanOptions *opts, int interval_sec, int max_cycles, int threshold, int auto_fix, int as_json);
 int opt_rollback_backup_file(const OptPlatformInfo *info, const char *rule_id, const char *file_path, char *out_id, size_t out_id_cap);
 int opt_rollback_list(const OptPlatformInfo *info, OptBuf *out, int as_json);
 int opt_rollback_restore_last(const OptPlatformInfo *info, char *msg, size_t msg_cap);
 int opt_hosts_line_valid(const char *line);
+
+/* Fleet Remote Agent Orchestrator (opt_fleet.c) */
+int opt_fleet_scan_targets(const char *http_nodes_csv, const char *ssh_nodes_csv, const char *action, const char *auth_token, int fast_mode, int dry_run, OptFleetReport *report);
+void opt_fleet_format_json(const OptFleetReport *report, OptBuf *out);
+void opt_fleet_format_markdown(const OptFleetReport *report, OptBuf *out);
+int opt_cmd_fleet(const OptPlatformInfo *info, int argc, char **argv, const char *nodes_csv, const char *ssh_csv, const char *auth_token, int fast_mode, int dry_run, int as_json);
 
 /* Modules (opt_modules.c) */
 int opt_cmd_info(const OptPlatformInfo *info, int as_json);

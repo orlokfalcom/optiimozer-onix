@@ -694,6 +694,119 @@ static void probe_win_wmi_dism(const OptPlatformInfo *info, OptFinding *out, int
 }
 #endif
 
+/* ---- Extreme Universal Probes: Loopback, Hosts Lock, Clock Sanity, Proxy Env ---- */
+static void probe_loopback_integrity(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    uint64_t ms = 0;
+    (void)info;
+    if (!opt_dns_lookup_ms("localhost", &ms)) {
+        add_finding(out, cnt, max_out, "NET_LOCALHOST_BROKEN", "NetworkAndDns", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+            "Localhost loopback DNS resolution failed",
+            "Resolving 'localhost' failed; local IPC, dev servers, databases, and loopback services may fail.",
+            "localhost lookup returned failure",
+            "Flush OS DNS cache and inspect system hosts file for 127.0.0.1 localhost.");
+    } else if (ms > 500) {
+        char ev[96];
+        snprintf(ev, sizeof(ev), "localhost resolution took %llu ms", (unsigned long long)ms);
+        add_finding(out, cnt, max_out, "NET_LOCALHOST_SLOW", "NetworkAndDns", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            "Localhost resolution is abnormally slow",
+            "Loopback resolution exceeded 500ms, indicating DNS timeout before local fallback.",
+            ev,
+            "Flush DNS cache and ensure 127.0.0.1 localhost is configured.");
+    }
+}
+
+static void probe_hosts_lock(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    if (!info || !info->hosts_path[0] || !opt_file_exists(info->hosts_path)) return;
+#if OPT_TIER_WIN32
+    {
+        DWORD attrs = GetFileAttributesA(info->hosts_path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) {
+            add_finding(out, cnt, max_out, "NET_HOSTS_READONLY", "NetworkAndDns", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                "System hosts file is locked Read-Only",
+                "Read-only attribute blocks Optimizer and administrators from updating hosts entries.",
+                info->hosts_path,
+                "Clear the Read-Only attribute on the hosts file.");
+        }
+    }
+#elif OPT_TIER_POSIX
+    {
+        struct stat st;
+        if (stat(info->hosts_path, &st) == 0 && (st.st_mode & 0200) == 0) {
+            add_finding(out, cnt, max_out, "NET_HOSTS_READONLY", "NetworkAndDns", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                "System hosts file lacks owner write permission",
+                "Missing owner write bit prevents hosts repairs and updates.",
+                info->hosts_path,
+                "Restore owner write bit (chmod u+w) on hosts file.");
+        }
+    }
+#endif
+}
+
+static void probe_clock_sanity(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    (void)info;
+    if (lt) {
+        int year = lt->tm_year + 1900;
+        if (year < 2024 || year > 2040) {
+            char ev[96];
+            snprintf(ev, sizeof(ev), "Detected system year: %d", year);
+            add_finding(out, cnt, max_out, "SYS_CLOCK_SKEW", "SystemIntegrity", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+                "System clock is severely out of range",
+                "An invalid system clock breaks TLS certificates, HTTPS connections, OAuth tokens, and package verification.",
+                ev,
+                "Synchronize system clock via NTP / w32tm / timedatectl.");
+        }
+    }
+}
+
+static void probe_proxy_env(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    static const char *vars[] = { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" };
+    int i;
+    (void)info;
+    for (i = 0; i < 4; i++) {
+        const char *val = getenv(vars[i]);
+        if (val && *val) {
+            OptParsedUrl u;
+            if (!opt_parse_http_url(val, &u)) {
+                char ev[192];
+                snprintf(ev, sizeof(ev), "%s=%s", vars[i], val);
+                add_finding(out, cnt, max_out, "NET_PROXY_ENV_INVALID", "NetworkAndDns", OPT_SEV_WARNING, OPT_SAFE_MANUAL,
+                    "Malformed proxy environment variable detected",
+                    "An invalid HTTP_PROXY/HTTPS_PROXY variable breaks CLI tools, package managers, and API clients.",
+                    ev,
+                    "Unset or correct the malformed proxy environment variable.");
+                break;
+            }
+        }
+    }
+}
+
+#if OPT_TIER_WIN32
+static void probe_win_tls_hardening(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    HKEY hk = NULL;
+    DWORD val = 0, sz = sizeof(val);
+    (void)info;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+        "SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Client",
+        0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "Enabled", NULL, NULL, (LPBYTE)&val, &sz) == ERROR_SUCCESS && val == 0) {
+            add_finding(out, cnt, max_out, "SEC_WIN_TLS12_DISABLED", "SecurityAndPolicies", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                "Windows SCHANNEL TLS 1.2 Client is explicitly disabled",
+                "Disabling TLS 1.2 breaks HTTPS connections, Windows Update, winget, and modern APIs.",
+                "HKLM\\...\\SCHANNEL\\Protocols\\TLS 1.2\\Client\\Enabled = 0",
+                "Re-enable SCHANNEL TLS 1.2 Client (Enabled=1, DisabledByDefault=0).");
+        }
+        RegCloseKey(hk);
+    }
+}
+#endif
+
 /* Heavy probes placed first to maximize I/O overlap in parallel batches */
 static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
@@ -705,6 +818,10 @@ static const OptProbeDef g_probes[] = {
     { "UNI_DNS", "DNS Resolution & Latency", OPT_CAP_DNS, 1, probe_dns_latency },
     { "UNI_STORAGE", "Disk Space & RAM Pressure", OPT_CAP_FILESYSTEM, 1, probe_storage_ram },
     { "UNI_HOSTS", "Hosts File Token Integrity", OPT_CAP_HOSTS, 0, probe_hosts },
+    { "UNI_HOSTS_LOCK", "Hosts File Read-Only Write Lock", OPT_CAP_HOSTS, 0, probe_hosts_lock },
+    { "UNI_LOOPBACK", "Localhost Loopback Integrity", OPT_CAP_DNS, 0, probe_loopback_integrity },
+    { "UNI_CLOCK", "System Clock & TLS Time Sanity", OPT_CAP_NONE, 0, probe_clock_sanity },
+    { "UNI_PROXY_ENV", "Proxy Environment Variables Audit", OPT_CAP_NONE, 0, probe_proxy_env },
     { "UNI_PATH", "Environment PATH Hygiene", OPT_CAP_ENV_PATH, 0, probe_env_path },
     { "UNI_PROC", "Process Memory & Handle Pressure", OPT_CAP_NONE, 0, probe_process_pressure },
 #if OPT_TIER_POSIX
@@ -718,6 +835,7 @@ static const OptProbeDef g_probes[] = {
     { "WIN_FW", "Windows Firewall Profiles", OPT_CAP_WIN_FIREWALL, 0, probe_win_firewall },
     { "WIN_IFEO", "IFEO Hijacks & Winlogon Shell", OPT_CAP_REGISTRY, 0, probe_win_ifeo_shell },
     { "WIN_PROXY", "Windows System Proxy Health", OPT_CAP_REGISTRY, 0, probe_win_proxy },
+    { "WIN_TLS", "Windows SCHANNEL TLS 1.2 Hardening", OPT_CAP_REGISTRY, 0, probe_win_tls_hardening },
 #endif
     { NULL, NULL, 0, 0, NULL }
 };
@@ -885,12 +1003,36 @@ void opt_diag_scan(const OptPlatformInfo *info, const OptScanOptions *opts, OptD
 
 static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
 {
-    if (strcmp(f->rule_id, "NET_DNS_FAILED") == 0 || strcmp(f->rule_id, "NET_DNS_SLOW") == 0) {
+    if (strcmp(f->rule_id, "NET_DNS_FAILED") == 0 || strcmp(f->rule_id, "NET_DNS_SLOW") == 0 ||
+        strcmp(f->rule_id, "NET_LOCALHOST_BROKEN") == 0 || strcmp(f->rule_id, "NET_LOCALHOST_SLOW") == 0) {
         if (opt_flush_dns_cache(info)) {
             opt_str_copy(f->fix_result, sizeof(f->fix_result), "Flushed OS DNS cache.");
             return 1;
         }
         opt_str_copy(f->fix_result, sizeof(f->fix_result), "DNS flush requires elevated privileges or unsupported OS tool.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "NET_HOSTS_READONLY") == 0 && info && info->hosts_path[0]) {
+#if OPT_TIER_WIN32
+        DWORD attrs = GetFileAttributesA(info->hosts_path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && SetFileAttributesA(info->hosts_path, attrs & ~FILE_ATTRIBUTE_READONLY)) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Cleared Read-Only attribute on system hosts file.");
+            return 1;
+        }
+#elif OPT_TIER_POSIX
+        if (opt_is_safe_path(info->hosts_path)) {
+            char q[300], cmd[340], out[128];
+            int rc = -1;
+            opt_shell_quote_posix(info->hosts_path, q, sizeof(q));
+            snprintf(cmd, sizeof(cmd), "chmod u+w %s 2>&1", q);
+            if (opt_run_command(cmd, out, sizeof(out), &rc) && rc == 0) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Restored owner write permission on hosts file.");
+                return 1;
+            }
+        }
+#endif
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to clear hosts lock (administrator/root required).");
         return 0;
     }
 
@@ -991,6 +1133,24 @@ static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
             return 1;
         }
         opt_str_copy(f->fix_result, sizeof(f->fix_result), "WMI salvage failed.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "SEC_WIN_TLS12_DISABLED") == 0) {
+        HKEY hk = NULL;
+        DWORD one = 1, zero = 0;
+        if (RegCreateKeyExA(HKEY_LOCAL_MACHINE,
+            "SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Client",
+            0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            LSTATUS s1 = RegSetValueExA(hk, "Enabled", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+            LSTATUS s2 = RegSetValueExA(hk, "DisabledByDefault", 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+            RegCloseKey(hk);
+            if (s1 == ERROR_SUCCESS && s2 == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Re-enabled SCHANNEL TLS 1.2 Client.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to update SCHANNEL TLS 1.2 key (administrator required).");
         return 0;
     }
 #endif
@@ -1127,8 +1287,148 @@ int opt_diag_export(const OptPlatformInfo *info, const OptDiagReport *report, co
     if (!storage || !path || !*path) { free(storage); return 0; }
     opt_buf_init(&b, storage, cap);
     if (opt_str_istr(path, ".json")) opt_diag_format_json(info, report, &b);
-    else opt_diag_format_markdown(info, report, &b);
+    else if (opt_str_istr(path, ".prom")) {
+        OptHardwareInfo hw;
+        opt_detect_hardware(info, &hw);
+        opt_diag_format_prometheus(info, &hw, report, &b);
+    } else opt_diag_format_markdown(info, report, &b);
     ok = opt_write_file_atomic(path, b.data, b.len);
     free(storage);
     return ok;
+}
+
+void opt_diag_diff(const OptDiagReport *baseline, const OptDiagReport *current, OptDiagDiff *diff)
+{
+    int i, j;
+    if (!diff) return;
+    memset(diff, 0, sizeof(*diff));
+    if (!baseline || !current) return;
+
+    diff->score_delta = current->health_score - baseline->health_score;
+
+    for (i = 0; i < current->finding_count; i++) {
+        int found = 0;
+        if (current->findings[i].status == OPT_STATUS_FIXED) continue;
+        for (j = 0; j < baseline->finding_count; j++) {
+            if (baseline->findings[j].status == OPT_STATUS_FIXED) continue;
+            if (strcmp(current->findings[i].rule_id, baseline->findings[j].rule_id) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found && diff->new_count < 16) {
+            opt_str_copy(diff->new_rules[diff->new_count++], 48, current->findings[i].rule_id);
+        }
+    }
+
+    for (i = 0; i < baseline->finding_count; i++) {
+        int still_present = 0;
+        if (baseline->findings[i].status == OPT_STATUS_FIXED) continue;
+        for (j = 0; j < current->finding_count; j++) {
+            if (current->findings[j].status == OPT_STATUS_FIXED) continue;
+            if (strcmp(baseline->findings[i].rule_id, current->findings[j].rule_id) == 0) {
+                still_present = 1;
+                break;
+            }
+        }
+        if (!still_present && diff->resolved_count < 16) {
+            opt_str_copy(diff->resolved_rules[diff->resolved_count++], 48, baseline->findings[i].rule_id);
+        }
+    }
+}
+
+void opt_diag_format_prometheus(const OptPlatformInfo *info, const OptHardwareInfo *hw, const OptDiagReport *r, OptBuf *out)
+{
+    int i;
+    const char *fam = (info && info->family[0]) ? info->family : "Unknown";
+    const char *host = (info && info->hostname[0]) ? info->hostname : "localhost";
+
+    opt_buf_append_str(out, "# HELP optimizer_health_score Overall system health score (0-100)\n");
+    opt_buf_append_str(out, "# TYPE optimizer_health_score gauge\n");
+    opt_buf_appendf(out, "optimizer_health_score{platform=\"%s\",host=\"%s\"} %d\n", fam, host, r ? r->health_score : 0);
+
+    opt_buf_append_str(out, "# HELP optimizer_scan_duration_ms Total parallel diagnostic scan duration in milliseconds\n");
+    opt_buf_append_str(out, "# TYPE optimizer_scan_duration_ms gauge\n");
+    opt_buf_appendf(out, "optimizer_scan_duration_ms{platform=\"%s\"} %llu\n", fam, (unsigned long long)(r ? r->scan_duration_ms : 0));
+
+    opt_buf_append_str(out, "# HELP optimizer_findings_total Active diagnostic findings by severity\n");
+    opt_buf_append_str(out, "# TYPE optimizer_findings_total gauge\n");
+    opt_buf_appendf(out, "optimizer_findings_total{severity=\"critical\"} %d\n", r ? r->critical_count : 0);
+    opt_buf_appendf(out, "optimizer_findings_total{severity=\"warning\"} %d\n", r ? r->warning_count : 0);
+    opt_buf_appendf(out, "optimizer_findings_total{severity=\"info\"} %d\n", r ? r->info_count : 0);
+    opt_buf_appendf(out, "optimizer_findings_total{severity=\"fixed\"} %d\n", r ? r->fixed_count : 0);
+
+    if (hw) {
+        opt_buf_append_str(out, "# HELP optimizer_ram_available_mb Available physical RAM in megabytes\n");
+        opt_buf_append_str(out, "# TYPE optimizer_ram_available_mb gauge\n");
+        opt_buf_appendf(out, "optimizer_ram_available_mb %llu\n", (unsigned long long)hw->ram_avail_mb);
+        opt_buf_append_str(out, "# HELP optimizer_disk_free_gb Free root/system disk space in gigabytes\n");
+        opt_buf_append_str(out, "# TYPE optimizer_disk_free_gb gauge\n");
+        opt_buf_appendf(out, "optimizer_disk_free_gb %llu\n", (unsigned long long)hw->disk_free_gb);
+        opt_buf_append_str(out, "# HELP optimizer_process_handles Active process handles or file descriptors\n");
+        opt_buf_append_str(out, "# TYPE optimizer_process_handles gauge\n");
+        opt_buf_appendf(out, "optimizer_process_handles %d\n", hw->proc_handles);
+    }
+
+    if (r) {
+        opt_buf_append_str(out, "# HELP optimizer_probe_duration_ms Individual diagnostic probe duration in ms\n");
+        opt_buf_append_str(out, "# TYPE optimizer_probe_duration_ms gauge\n");
+        for (i = 0; i < r->probe_count; i++) {
+            const OptProbeSummary *p = &r->probes[i];
+            opt_buf_appendf(out, "optimizer_probe_duration_ms{probe=\"%s\",skipped=\"%s\"} %llu\n",
+                p->probe_id, p->skipped ? "true" : "false", (unsigned long long)p->duration_ms);
+        }
+    }
+}
+
+int opt_run_watch(const OptPlatformInfo *info, const OptScanOptions *opts, int interval_sec, int max_cycles, int threshold, int auto_fix, int as_json)
+{
+    OptDiagReport prev, curr;
+    int has_prev = 0;
+    int cycle = 0;
+
+    if (interval_sec < 1) interval_sec = 30;
+    if (threshold < 0 || threshold > 100) threshold = 85;
+
+    for (;;) {
+        OptDiagDiff diff;
+        int fixed = 0;
+        cycle++;
+        opt_diag_scan(info, opts, &curr);
+
+        if (auto_fix && (curr.health_score < threshold || curr.critical_count > 0)) {
+            fixed = opt_diag_autofix(info, &curr, opts ? opts->dry_run : 0);
+        }
+
+        if (has_prev) {
+            opt_diag_diff(&prev, &curr, &diff);
+        } else {
+            memset(&diff, 0, sizeof(diff));
+        }
+
+        if (as_json) {
+            char storage[2048];
+            OptBuf b;
+            opt_buf_init(&b, storage, sizeof(storage));
+            opt_buf_appendf(&b,
+                "{\"cycle\":%d,\"timestamp\":%llu,\"healthScore\":%d,\"scoreDelta\":%d,\"critical\":%d,\"warning\":%d,\"fixed\":%d,\"newFaults\":%d,\"resolvedFaults\":%d,\"durationMs\":%llu,\"belowThreshold\":%s}\n",
+                cycle, (unsigned long long)time(NULL), curr.health_score, diff.score_delta,
+                curr.critical_count, curr.warning_count, fixed, diff.new_count, diff.resolved_count,
+                (unsigned long long)curr.scan_duration_ms, curr.health_score < threshold ? "true" : "false");
+            fputs(b.data, stdout);
+        } else {
+            printf("[Watch #%d] Score: %d/100 (%+d) | Crit: %d Warn: %d | New: %d Resolved: %d | AutoFixed: %d | %llu ms%s\n",
+                cycle, curr.health_score, diff.score_delta, curr.critical_count, curr.warning_count,
+                diff.new_count, diff.resolved_count, fixed, (unsigned long long)curr.scan_duration_ms,
+                curr.health_score < threshold ? " [ALERT]" : "");
+        }
+        fflush(stdout);
+
+        prev = curr;
+        has_prev = 1;
+
+        if (max_cycles > 0 && cycle >= max_cycles) break;
+        opt_sleep_ms((uint64_t)interval_sec * 1000ULL);
+    }
+    return 0;
 }

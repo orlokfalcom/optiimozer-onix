@@ -174,6 +174,13 @@ namespace Optimizer {
         public List<RuntimeIncident> RuntimeIncidents { get; set; } = new List<RuntimeIncident>();
     }
 
+    public sealed class DiagnosticReportDiff {
+        public int ScoreDelta { get; set; }
+        public List<FaultFinding> NewFindings { get; set; } = new List<FaultFinding>();
+        public List<FaultFinding> ResolvedFindings { get; set; } = new List<FaultFinding>();
+        public int NewCriticalCount { get; set; }
+    }
+
     public sealed class RollbackActionRecord {
         /// <summary>Supported: "RegistryValue", "File", "ServiceState", "Sysctl", "Command"</summary>
         public string ActionType { get; set; }

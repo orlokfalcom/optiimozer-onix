@@ -50,6 +50,8 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "UNI_HOSTS", Name = "Hosts File Token & Permission Integrity", RequiredCapabilities = PlatformCapabilities.HostsFile, Heavy = false, Run = ProbeHostsFileIntegrity },
             new ProbeDescriptor { Id = "UNI_HOSTS_LOCK", Name = "Hosts File Read-Only Write Lock", RequiredCapabilities = PlatformCapabilities.HostsFile, Heavy = false, Run = ProbeHostsReadOnlyLock },
             new ProbeDescriptor { Id = "UNI_LOOPBACK", Name = "Localhost Loopback Resolution Integrity", RequiredCapabilities = PlatformCapabilities.DnsResolution, Heavy = false, Run = ProbeLocalhostLoopback },
+            new ProbeDescriptor { Id = "UNI_CLOCK", Name = "System Clock & TLS Time Sanity", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeClockSanity },
+            new ProbeDescriptor { Id = "UNI_PROXY_ENV", Name = "Proxy Environment Variables Audit", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeProxyEnvironment },
             new ProbeDescriptor { Id = "UNI_PATH", Name = "Environment PATH Hygiene & Security", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeEnvironmentPathIntegrity },
 
             // Fast POSIX probes (Linux / macOS / BSD / UNIX)
@@ -66,7 +68,8 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "WIN_SERVICES", Name = "Critical Windows Services & Spooler", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeCriticalServices },
             new ProbeDescriptor { Id = "WIN_UPDATE", Name = "Windows Update Stack Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeWindowsUpdateHealth },
             new ProbeDescriptor { Id = "WIN_PFRO", Name = "Pending File Rename Operations Lock", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbePendingFileRenames },
-            new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeIconCacheHealth }
+            new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeIconCacheHealth },
+            new ProbeDescriptor { Id = "WIN_TLS", Name = "Windows SCHANNEL TLS 1.2 Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeWindowsTlsHardening }
         };
 
         internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
@@ -362,6 +365,86 @@ namespace Optimizer {
             };
         }
 
+        internal static DiagnosticReportDiff CompareReports(DiagnosticReport baseline, DiagnosticReport current)
+        {
+            DiagnosticReportDiff diff = new DiagnosticReportDiff();
+            if (baseline == null || current == null) return diff;
+
+            diff.ScoreDelta = current.HealthScore - baseline.HealthScore;
+            HashSet<string> baseKeys = new HashSet<string>(
+                (baseline.Findings ?? Enumerable.Empty<FaultFinding>())
+                    .Where(f => f != null && f.Status != FaultStatus.Fixed)
+                    .Select(f => (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty)),
+                StringComparer.OrdinalIgnoreCase);
+
+            HashSet<string> currKeys = new HashSet<string>(
+                (current.Findings ?? Enumerable.Empty<FaultFinding>())
+                    .Where(f => f != null && f.Status != FaultStatus.Fixed)
+                    .Select(f => (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty)),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (FaultFinding f in current.Findings ?? Enumerable.Empty<FaultFinding>())
+            {
+                if (f == null || f.Status == FaultStatus.Fixed) continue;
+                string key = (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty);
+                if (!baseKeys.Contains(key))
+                {
+                    diff.NewFindings.Add(f);
+                    if (f.Severity == FaultSeverity.Critical) diff.NewCriticalCount++;
+                }
+            }
+
+            foreach (FaultFinding f in baseline.Findings ?? Enumerable.Empty<FaultFinding>())
+            {
+                if (f == null || f.Status == FaultStatus.Fixed) continue;
+                string key = (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty);
+                if (!currKeys.Contains(key))
+                {
+                    diff.ResolvedFindings.Add(f);
+                }
+            }
+
+            return diff;
+        }
+
+        internal static string FormatPrometheusMetrics(DiagnosticReport report)
+        {
+            if (report == null) return string.Empty;
+            string fam = (report.PlatformFamily ?? "Unknown").Replace("\"", string.Empty);
+            string host = (Environment.MachineName ?? "localhost").Replace("\"", string.Empty);
+            StringBuilder sb = new StringBuilder();
+
+            sb.AppendLine("# HELP optimizer_health_score Overall system health score (0-100)");
+            sb.AppendLine("# TYPE optimizer_health_score gauge");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_health_score{{platform=\"{0}\",host=\"{1}\"}} {2}\n", fam, host, report.HealthScore);
+
+            sb.AppendLine("# HELP optimizer_scan_duration_ms Total parallel diagnostic scan duration in milliseconds");
+            sb.AppendLine("# TYPE optimizer_scan_duration_ms gauge");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_scan_duration_ms{{platform=\"{0}\"}} {1}\n", fam, report.ScanDurationMs);
+
+            sb.AppendLine("# HELP optimizer_findings_total Active diagnostic findings by severity");
+            sb.AppendLine("# TYPE optimizer_findings_total gauge");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_findings_total{{severity=\"critical\"}} {0}\n", report.CriticalCount);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_findings_total{{severity=\"warning\"}} {0}\n", report.WarningCount);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_findings_total{{severity=\"info\"}} {0}\n", report.InfoCount);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_findings_total{{severity=\"fixed\"}} {0}\n", report.FixedCount);
+
+            if (report.ProbeTimings != null)
+            {
+                sb.AppendLine("# HELP optimizer_probe_duration_ms Individual diagnostic probe duration in ms");
+                sb.AppendLine("# TYPE optimizer_probe_duration_ms gauge");
+                foreach (ProbeExecutionSummary p in report.ProbeTimings)
+                {
+                    if (p == null) continue;
+                    string pid = (p.ProbeId ?? "UNKNOWN").Replace("\"", string.Empty);
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "optimizer_probe_duration_ms{{probe=\"{0}\",skipped=\"{1}\"}} {2}\n",
+                        pid, p.Skipped ? "true" : "false", p.DurationMs);
+                }
+            }
+
+            return sb.ToString();
+        }
+
         internal static string ExportReport(DiagnosticReport report, string targetPath)
         {
             if (report == null) throw new ArgumentNullException(nameof(report));
@@ -369,6 +452,12 @@ namespace Optimizer {
             if (targetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
                 RollbackManager.WriteFileAtomically(targetPath, new UTF8Encoding(false).GetBytes(JsonConvert.SerializeObject(report, Formatting.Indented)));
+                return targetPath;
+            }
+
+            if (targetPath.EndsWith(".prom", StringComparison.OrdinalIgnoreCase))
+            {
+                RollbackManager.WriteFileAtomically(targetPath, new UTF8Encoding(false).GetBytes(FormatPrometheusMetrics(report)));
                 return targetPath;
             }
 
@@ -2157,6 +2246,96 @@ namespace Optimizer {
                         return FixOutcome.Ok("DISM RestoreHealth and SFC completed (SFC exit code " + sfc.ExitCode + ").", null, requiresRestart: true);
                     }));
             }
+        }
+
+        static void ProbeClockSanity(List<FaultFinding> findings, CancellationToken ct)
+        {
+            int year = DateTime.UtcNow.Year;
+            if (year < 2024 || year > 2040)
+            {
+                findings.Add(CreateFinding(
+                    "SYS_CLOCK_SKEW",
+                    FaultCategory.SystemIntegrity,
+                    FaultSeverity.Critical,
+                    FixSafety.ManualGuided,
+                    string.Format(CultureInfo.InvariantCulture, "System clock is severely out of range (year {0})", year),
+                    "An invalid system clock breaks TLS/HTTPS certificates, OAuth authentication, Windows Update, and package signatures.",
+                    "BIOS/CMOS battery failure or disabled NTP time synchronization.",
+                    "UTC timestamp: " + DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    "Synchronize system clock via NTP (w32tm /resync or timedatectl).",
+                    null));
+            }
+        }
+
+        static void ProbeProxyEnvironment(List<FaultFinding> findings, CancellationToken ct)
+        {
+            string[] vars = new[] { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" };
+            foreach (string varName in vars)
+            {
+                string val = Environment.GetEnvironmentVariable(varName);
+                if (string.IsNullOrWhiteSpace(val)) continue;
+                Uri parsed;
+                bool ok = Uri.TryCreate(val.Trim(), UriKind.Absolute, out parsed)
+                    && (string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(parsed.Scheme, "socks5", StringComparison.OrdinalIgnoreCase));
+                if (!ok)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_PROXY_ENV_INVALID",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Warning,
+                        FixSafety.ManualGuided,
+                        string.Format("Malformed proxy environment variable '{0}'", varName),
+                        "An invalid HTTP_PROXY/HTTPS_PROXY variable causes CLI tools, git, curl, and package managers to fail connecting.",
+                        "Stale or mistyped proxy configuration in user/system environment.",
+                        varName + "=" + val,
+                        "Correct or remove the malformed proxy environment variable.",
+                        null));
+                    break;
+                }
+            }
+        }
+
+        static void ProbeWindowsTlsHardening(List<FaultFinding> findings, CancellationToken ct)
+        {
+            const string subKey = @"SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client";
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(subKey, false))
+                {
+                    if (key == null) return;
+                    object enabledObj = key.GetValue("Enabled");
+                    if (enabledObj != null && Convert.ToInt32(enabledObj, CultureInfo.InvariantCulture) == 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "SEC_WIN_TLS12_DISABLED",
+                            FaultCategory.SystemPolicies,
+                            FaultSeverity.Critical,
+                            FixSafety.SafeAuto,
+                            "Windows SCHANNEL TLS 1.2 Client is explicitly disabled",
+                            "Disabling TLS 1.2 breaks HTTPS connections, Windows Update, winget, and modern secure APIs.",
+                            "Legacy hardening script or corrupted SCHANNEL registry policy.",
+                            @"HKLM\" + subKey + @"\Enabled = 0",
+                            "Re-enable SCHANNEL TLS 1.2 Client (Enabled=1, DisabledByDefault=0) with automatic rollback.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_WIN_TLS12_DISABLED", "Re-enable SCHANNEL TLS 1.2 Client");
+                                RollbackManager.CaptureRegistryValue(snap, RegistryHive.LocalMachine, subKey, "Enabled");
+                                RollbackManager.CaptureRegistryValue(snap, RegistryHive.LocalMachine, subKey, "DisabledByDefault");
+                                RollbackManager.CommitSnapshot(snap);
+
+                                using (RegistryKey w = Registry.LocalMachine.CreateSubKey(subKey))
+                                {
+                                    w.SetValue("Enabled", 1, RegistryValueKind.DWord);
+                                    w.SetValue("DisabledByDefault", 0, RegistryValueKind.DWord);
+                                }
+                                return FixOutcome.Ok("Re-enabled Windows SCHANNEL TLS 1.2 Client.", snap.Id, requiresRestart: true);
+                            }));
+                    }
+                }
+            }
+            catch { }
         }
     }
 }
