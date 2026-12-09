@@ -180,6 +180,8 @@ void opt_shell_quote_posix(const char *src, char *dst, size_t dst_cap);
 uint64_t opt_now_ms(void);
 int opt_write_file_atomic(const char *path, const char *data, size_t len);
 int opt_mkdir_simple(const char *path);
+void opt_generate_ephemeral_token(char *out, size_t cap);
+int opt_const_time_eq(const char *a, const char *b);
 
 /* Platform functions (opt_platform.c) */
 void opt_detect_platform(OptPlatformInfo *info);
@@ -220,5 +222,6 @@ int opt_run_tui(const OptPlatformInfo *info);
 
 /* Embedded HTTP/1.1 Web Dashboard Server (opt_server.c) */
 int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port);
+int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int port, const char *auth_token, int require_auth);
 
 #endif /* OPT_TYPES_H */

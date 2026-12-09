@@ -2,9 +2,12 @@ CC ?= cc
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra
 LDFLAGS ?= -lpthread
 
-SRCS = src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_tui.c src/opt_server.c src/opt_main.c
+CORE_SRCS = src/opt_util.c src/opt_platform.c src/opt_diag.c src/opt_modules.c src/opt_tui.c src/opt_server.c
+SRCS = $(CORE_SRCS) src/opt_main.c
+TEST_SRCS = $(CORE_SRCS) tests/opt_tests.c
 TARGET = optimizer-uni
 BARE_TARGET = optimizer-uni-bare
+TEST_TARGET = opt_tests
 
 .PHONY: all bare test clean
 
@@ -16,7 +19,11 @@ $(TARGET): $(SRCS) src/opt_types.h
 bare: $(SRCS) src/opt_types.h
 	$(CC) -std=c99 -O2 -Wall -Wextra -DOPT_BARE_C99 -o $(BARE_TARGET) $(SRCS)
 
-test: $(TARGET) bare
+$(TEST_TARGET): $(TEST_SRCS) src/opt_types.h
+	$(CC) $(CFLAGS) -o $(TEST_TARGET) $(TEST_SRCS) $(LDFLAGS)
+
+test: $(TARGET) bare $(TEST_TARGET)
+	./$(TEST_TARGET)
 	./$(TARGET) --version
 	./$(TARGET) info --json
 	./$(TARGET) capabilities --json
@@ -27,4 +34,4 @@ test: $(TARGET) bare
 	./$(BARE_TARGET) diagnose --fast --json
 
 clean:
-	rm -f $(TARGET) $(BARE_TARGET) *.obj *.exe
+	rm -f $(TARGET) $(BARE_TARGET) $(TEST_TARGET) *.obj *.exe

@@ -1,3 +1,3 @@
 {
-    "cmake.sourceDirectory": "E:/documentos/GitHub/optiimozer-onix/universal"
+    "cmake.sourceDirectory": "${workspaceFolder}/universal"
 }

@@ -123,7 +123,20 @@ void opt_detect_platform(OptPlatformInfo *info)
         opt_str_copy(info->os_name, sizeof(info->os_name), "Microsoft Windows");
         opt_str_copy(info->os_version, sizeof(info->os_version), "Windows (Win32 Native)");
         opt_str_copy(info->init_system, sizeof(info->init_system), "Windows SCM");
-        opt_str_copy(info->pkg_manager, sizeof(info->pkg_manager), "winget");
+        {
+            const char *local_app = getenv("LOCALAPPDATA");
+            const char *choco = getenv("ChocolateyInstall");
+            char probe_bin[320];
+            opt_str_copy(info->pkg_manager, sizeof(info->pkg_manager), "none");
+            if (local_app) {
+                snprintf(probe_bin, sizeof(probe_bin), "%s\\Microsoft\\WindowsApps\\winget.exe", local_app);
+                if (opt_file_exists(probe_bin)) opt_str_copy(info->pkg_manager, sizeof(info->pkg_manager), "winget");
+            }
+            if (strcmp(info->pkg_manager, "none") == 0 && choco) {
+                snprintf(probe_bin, sizeof(probe_bin), "%s\\bin\\choco.exe", choco);
+                if (opt_file_exists(probe_bin)) opt_str_copy(info->pkg_manager, sizeof(info->pkg_manager), "choco");
+            }
+        }
         info->path_sep = ';';
         info->case_sensitive = 0;
 
@@ -384,6 +397,15 @@ void opt_detect_hardware(const OptPlatformInfo *info, OptHardwareInfo *hw)
                     hw->ram_avail_mb = kb / 1024ULL;
             }
             fclose(fp);
+        } else {
+            /* macOS / FreeBSD / OpenBSD / NetBSD sysctl RAM fallback */
+            char out[128];
+            int rc = -1;
+            if ((opt_run_command("sysctl -n hw.memsize 2>/dev/null", out, sizeof(out), &rc) && rc == 0 && out[0]) ||
+                (opt_run_command("sysctl -n hw.physmem 2>/dev/null", out, sizeof(out), &rc) && rc == 0 && out[0])) {
+                unsigned long long bytes = strtoull(out, NULL, 10);
+                if (bytes > 0) hw->ram_total_mb = (uint64_t)(bytes / (1024ULL * 1024ULL));
+            }
         }
         if (statvfs("/", &vfs) == 0) {
             uint64_t frsize = (uint64_t)(vfs.f_frsize > 0 ? vfs.f_frsize : vfs.f_bsize);

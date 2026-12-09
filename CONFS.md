@@ -45,10 +45,16 @@
 - ```optimizer.exe /disablehpet```
 - ```optimizer.exe /enablehpet```
 
-## Failure Detection & Automatic Bug-Fixing Engine ##
-- Run a silent deep diagnostic scan and export a JSON report:
-  - ```optimizer.exe /diagnose```
-  - ```optimizer.exe /diagnose=C:\path\to\report.json```
+## Failure Detection, Auto-Repair & Universal CLI ##
+- Inspect detected platform & capabilities (JSON):
+  - ```optimizer.exe --info``` / ```optimizer.exe /info```
+  - ```optimizer.exe --capabilities``` / ```optimizer.exe /capabilities```
+- Run a silent parallel diagnostic scan and export a JSON/Markdown report:
+  - ```optimizer.exe /diagnose``` (or `--diagnose`)
+  - ```optimizer.exe --diagnose=C:\path\to\report.json --fast --parallel=4```
 - Scan and automatically fix all safe issues (with rollback checkpoints) silently:
-  - ```optimizer.exe /autofix```
-  - ```optimizer.exe /autofix=C:\path\to\report.json```
+  - ```optimizer.exe /autofix``` (or `--autofix`)
+  - ```optimizer.exe --autofix=C:\path\to\report.json --dry-run```
+- Apply a Schema v2 universal cross-OS automation template:
+  - ```optimizer.exe --universal-config=templates\template-universal.json --dry-run```
+  - ```optimizer.exe /apply=templates\template-universal.json --dry-run```

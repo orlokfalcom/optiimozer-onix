@@ -19,9 +19,10 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 </center>
 
 - Full multilingual support (24 languages available)
-- **Failure Detection & Automatic Bug-Fixing Engine (Auto-Repair)** with 18 deep system and application diagnostic probes
+- **Failure Detection & Automatic Bug-Fixing Engine (Auto-Repair)** with 26 parallel capability-gated diagnostic probes (Universal, POSIX & Windows), `--fast` scan, `--dry-run` simulation, and per-probe telemetry
+- **Zero-Dependency ISO C99 Universal Core (`universal/`)** running natively across Windows, Linux, macOS, BSD, Solaris, AIX, Haiku, QNX, Android, and bare ISO C99 targets (DOS, OS/2, AmigaOS, WASI) with CLI, ANSI TUI, and Embedded Web Dashboard
 - **Real-time Runtime Self-Healing & Background Health Watchdog** with automatic recovery of corrupted configs, missing scripts, and resource pressure
-- **Automatic Rollback Checkpoints** before applying repairs, plus Markdown & JSON diagnostic report export
+- **Multi-OS Atomic Rollback Checkpoints** (`File`, `RegistryValue`, `ServiceState`, `Sysctl`, `Command`) plus Markdown & JSON diagnostic report export
 - Enhance system and network performance
 - Disable unnecessary Windows services
 - Turn off Windows telemetry, Cortana, and more
@@ -47,19 +48,19 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 - Add items to the desktop right-click menu
 - Define custom commands for the run dialog
 - Support silent runs using a template file
-- Silent diagnostics and automated repair via CLI (`/diagnose` and `/autofix`)
+- Silent diagnostics, automated repair, and Schema v2 universal templates via CLI (`/diagnose`, `/autofix`, `--fast`, `--dry-run`, `--parallel=N`, `--universal-config`)
 
 <center>
-<h2> 🛠️ Failure Detection & Auto-Repair Engine</h2>
+<h2> 🛠️ Failure Detection & Auto-Repair Engine + Universal Multi-OS Core</h2>
 </center>
 
-Optimizer includes an integrated **Failure Detection & Automatic Bug-Fixing Engine** designed to detect, diagnose, and automatically repair both Windows and Optimizer faults:
+Optimizer includes an integrated **Parallel Failure Detection & Automatic Bug-Fixing Engine** and a **Zero-Dependency ISO C99 Universal Core** (see [UNIVERSAL.md](UNIVERSAL.md)):
 
-- **18 Deep Diagnostic Probes**: Inspects Optimizer config & assets, runtime error logs, HKCU/HKLM policy lockouts, Windows Firewall profiles, IFEO executable hijacks & Winlogon shell integrity, System `PATH` variables (preserving `REG_EXPAND_SZ`), broken startup entries, critical Windows services & Print Spooler queues, Windows Update stack, `hosts` file integrity, dead/unreachable system proxies & DNS faults, stuck `PendingFileRenameOperations`, WMI repository consistency, Event Viewer crash/BSOD patterns, disk space / Temp & WER dumps, Explorer icon cache, and DISM/SFC component store health.
-- **One-Click & Selective Auto-Fix**: Fix all safe issues automatically or review root-cause evidence and apply targeted repairs.
-- **Automatic Rollback Checkpoints**: Snapshots affected Registry values and files before making changes so repairs can be reversed safely.
-- **Runtime Self-Healing & Watchdog**: Captures unhandled exceptions and logged errors, deduplicates incidents, applies safe runtime remediations automatically, and monitors RAM, GDI/USER handles, and config integrity in the background.
-- **Diagnostic Reports & CLI**: Export detailed Markdown (`.md`) or JSON (`.json`) health reports, or run headless via `Optimizer.exe /diagnose` and `Optimizer.exe /autofix`.
+- **26 Parallel Capability-Gated Probes**: Executes concurrently with `SemaphoreSlim` (C#) and bounded Win32/`pthread` worker pools (C99), inspecting Optimizer config/assets/logs, `hosts` token syntax & read-only lock, localhost loopback, environment `PATH` hygiene & security, disk/RAM/Temp/WER health, DNS latency & dead proxies, process handle/FD pressure, POSIX services/resolv.conf/inodes/packages/world-writable files, and Windows policies, Firewall, IFEO/Winlogon Shell, startup items, critical services, Windows Update, PFRO, WMI, Event Viewer crashes, Icon Cache, and DISM/SFC.
+- **One-Click, Fast Scan, Dry-Run & Telemetry**: Run full or `--fast` scans, simulate fixes safely with `--dry-run`, inspect per-probe ms timings, and apply safe or selective repairs.
+- **Multi-OS Atomic Rollback Checkpoints**: Snapshots affected files, Registry values, service states, sysctl keys, and revert commands before making changes so repairs can be reversed safely.
+- **Runtime Self-Healing & Watchdog**: Captures unhandled exceptions and logged errors, deduplicates incidents, applies safe runtime remediations automatically, and monitors RAM, handles/FDs, and config integrity in the background.
+- **Native Universal Core (`universal/`)**: Zero-dependency ISO C99 binary (`optimizer-uni`) providing Headless CLI, ANSI/VT100 TUI (`tui`), and an XSS/CSRF/Token-hardened Embedded Web Dashboard (`serve --port=8787 --auth`), plus automated C99 unit tests (`opt_tests`).
 
 <center>
 <h2> ⬇️ Downloads</h2> 

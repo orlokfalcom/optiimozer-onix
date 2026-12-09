@@ -601,6 +601,73 @@ static void probe_win_firewall(const OptPlatformInfo *info, OptFinding *out, int
     }
 }
 
+static void probe_win_ifeo_shell(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    const char *bins[] = { "taskmgr.exe", "cmd.exe", "regedit.exe", "explorer.exe", "powershell.exe", "msconfig.exe", NULL };
+    int i, hijacks = 0;
+    char ev[256] = {0};
+    OptBuf eb;
+    HKEY hk = NULL;
+    (void)info;
+    opt_buf_init(&eb, ev, sizeof(ev));
+
+    for (i = 0; bins[i]; i++) {
+        char sub[192], dbg[256] = {0};
+        DWORD sz = sizeof(dbg), type = 0;
+        snprintf(sub, sizeof(sub), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\%s", bins[i]);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, sub, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "Debugger", NULL, &type, (LPBYTE)dbg, &sz) == ERROR_SUCCESS && dbg[0]) {
+                if (!opt_str_istr(dbg, "procexp") && !opt_str_istr(dbg, "SystemInformer")) {
+                    if (hijacks > 0) opt_buf_append_str(&eb, "; ");
+                    opt_buf_appendf(&eb, "%s->%s", bins[i], dbg);
+                    hijacks++;
+                }
+            }
+            RegCloseKey(hk);
+        }
+    }
+    if (hijacks > 0) {
+        char title[160];
+        snprintf(title, sizeof(title), "IFEO Debugger hijack detected on %d critical binary(ies)", hijacks);
+        add_finding(out, cnt, max_out, "REG_IFEO_HIJACK", "RegistryAndShell", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+            title, "IFEO Debugger redirects block launching Windows administrative binaries.", ev,
+            "Delete invalid Debugger values from Image File Execution Options.");
+    }
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        char sh[256] = {0};
+        DWORD sz = sizeof(sh), type = 0;
+        if (RegQueryValueExA(hk, "Shell", NULL, &type, (LPBYTE)sh, &sz) == ERROR_SUCCESS && sh[0] && opt_str_icmp(sh, "explorer.exe") != 0) {
+            add_finding(out, cnt, max_out, "REG_WINLOGON_SHELL", "RegistryAndShell", OPT_SEV_CRITICAL, OPT_SAFE_MODERATE,
+                "Winlogon Shell value is altered from explorer.exe",
+                "Desktop shell launches a non-standard program instead of explorer.exe.",
+                sh, "Restore Winlogon\\Shell to explorer.exe.");
+        }
+        RegCloseKey(hk);
+    }
+}
+
+static void probe_win_proxy(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    HKEY hk = NULL;
+    DWORD enabled = 0, sz = sizeof(enabled), type = 0;
+    char server[256] = {0};
+    DWORD ssz = sizeof(server);
+    (void)info;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "ProxyEnable", NULL, &type, (LPBYTE)&enabled, &sz) == ERROR_SUCCESS && enabled == 1) {
+            RegQueryValueExA(hk, "ProxyServer", NULL, NULL, (LPBYTE)server, &ssz);
+            if (server[0] && (strstr(server, "127.0.0.1") || strstr(server, "localhost"))) {
+                add_finding(out, cnt, max_out, "NET_LOCAL_PROXY_ACTIVE", "Network", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                    "Local loopback Windows proxy is enabled",
+                    "Loopback system proxy often remains after a proxy/VPN tool exits abnormally.",
+                    server, "Disable ProxyEnable in HKCU Internet Settings.");
+            }
+        }
+        RegCloseKey(hk);
+    }
+}
+
 static void probe_win_wmi_dism(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
 {
     char cmd_out[512];
@@ -615,13 +682,22 @@ static void probe_win_wmi_dism(const OptPlatformInfo *info, OptFinding *out, int
                 "Run winmgmt /salvagerepository to repair WMI.");
         }
     }
+    if (opt_run_command("dism.exe /Online /Cleanup-Image /CheckHealth 2>&1", cmd_out, sizeof(cmd_out), &rc)) {
+        if (rc != 740 && (opt_str_istr(cmd_out, "repairable") || opt_str_istr(cmd_out, "corrupt"))) {
+            add_finding(out, cnt, max_out, "SYS_DISM_CORRUPTION", "SystemIntegrity", OPT_SEV_CRITICAL, OPT_SAFE_MODERATE,
+                "Windows Component Store corruption flagged by DISM",
+                "DISM /CheckHealth detected repairable image corruption.",
+                cmd_out,
+                "Run DISM /Online /Cleanup-Image /RestoreHealth and sfc /scannow.");
+        }
+    }
 }
 #endif
 
 /* Heavy probes placed first to maximize I/O overlap in parallel batches */
 static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
-    { "WIN_WMI", "WMI Repository Consistency", OPT_CAP_WIN_WMI, 1, probe_win_wmi_dism },
+    { "WIN_WMI_DISM", "WMI & Component Store (DISM)", OPT_CAP_WIN_WMI, 1, probe_win_wmi_dism },
 #endif
 #if OPT_TIER_POSIX
     { "POSIX_PKG", "POSIX Package Manager Health", OPT_CAP_PACKAGES, 1, probe_posix_pkg },
@@ -640,6 +716,8 @@ static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
     { "WIN_POL", "Windows Policy Lockouts", OPT_CAP_REGISTRY, 0, probe_win_policies },
     { "WIN_FW", "Windows Firewall Profiles", OPT_CAP_WIN_FIREWALL, 0, probe_win_firewall },
+    { "WIN_IFEO", "IFEO Hijacks & Winlogon Shell", OPT_CAP_REGISTRY, 0, probe_win_ifeo_shell },
+    { "WIN_PROXY", "Windows System Proxy Health", OPT_CAP_REGISTRY, 0, probe_win_proxy },
 #endif
     { NULL, NULL, 0, 0, NULL }
 };
@@ -865,6 +943,46 @@ static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
 #endif
 
 #if OPT_TIER_WIN32
+    if (strcmp(f->rule_id, "WIN_POLICY_LOCKOUT") == 0) {
+        struct { const char *path; const char *val; } fixes[] = {
+            { "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableTaskMgr" },
+            { "Software\\Policies\\Microsoft\\Windows\\System", "DisableCMD" },
+            { "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoControlPanel" },
+            { "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableRegistryTools" },
+            { "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoRun" }
+        };
+        int i, cleared = 0;
+        DWORD zero = 0;
+        for (i = 0; i < (int)(sizeof(fixes) / sizeof(fixes[0])); i++) {
+            HKEY hk = NULL;
+            if (RegOpenKeyExA(HKEY_CURRENT_USER, fixes[i].path, 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegSetValueExA(hk, fixes[i].val, 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero)) == ERROR_SUCCESS) cleared++;
+                RegCloseKey(hk);
+            }
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, fixes[i].path, 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegSetValueExA(hk, fixes[i].val, 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero)) == ERROR_SUCCESS) cleared++;
+                RegCloseKey(hk);
+            }
+        }
+        snprintf(f->fix_result, sizeof(f->fix_result), "Reset %d Windows lockout policy value(s).", cleared);
+        return cleared > 0;
+    }
+
+    if (strcmp(f->rule_id, "NET_LOCAL_PROXY_ACTIVE") == 0) {
+        HKEY hk = NULL;
+        DWORD zero = 0;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+            LSTATUS st = RegSetValueExA(hk, "ProxyEnable", 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+            RegCloseKey(hk);
+            if (st == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Disabled local loopback proxy.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to update Internet Settings proxy key.");
+        return 0;
+    }
+
     if (strcmp(f->rule_id, "SYS_WMI_INCONSISTENT") == 0) {
         char out[256];
         int rc = -1;

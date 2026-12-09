@@ -4,9 +4,16 @@
 
 int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
 {
+    return opt_run_server_ex(info, bind_host, port, NULL, 0);
+}
+
+int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int port, const char *auth_token, int require_auth)
+{
     (void)info;
     (void)bind_host;
     (void)port;
+    (void)auth_token;
+    (void)require_auth;
     fprintf(stderr, "HTTP Web Dashboard server requires native socket support (disabled in OPT_BARE_C99 mode).\n");
     return 1;
 }
@@ -35,7 +42,6 @@ typedef int OptSocket;
 #define opt_close_sock(s) close(s)
 #endif
 
-/* Safe partial-transmission send loop */
 static int send_all(OptSocket s, const char *data, size_t len)
 {
     size_t sent = 0;
@@ -57,6 +63,7 @@ static void send_http(OptSocket s, int status, const char *status_text, const ch
         "Content-Length: %lu\r\n"
         "X-Content-Type-Options: nosniff\r\n"
         "X-Frame-Options: DENY\r\n"
+        "Referrer-Policy: no-referrer\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
         status, status_text, content_type, (unsigned long)body_len);
@@ -71,15 +78,15 @@ static const char g_dashboard_html[] =
 "<title>Optimizer Universal Dashboard</title>"
 "<style>"
 "body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#141418;color:#f2f2f7;margin:0;padding:24px}"
-".wrap{max-width:980px;margin:0 auto}.card{background:#1f1f26;border:1px solid #32323e;border-radius:10px;padding:18px;margin-bottom:16px}"
+".wrap{max-width:1040px;margin:0 auto}.card{background:#1f1f26;border:1px solid #32323e;border-radius:10px;padding:18px;margin-bottom:16px}"
 ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}"
-".stat{background:#252530;border-radius:8px;padding:14px}.stat small{color:#a0a0b4;display:block}.stat strong{font-size:24px;color:#b888ff}"
-"button{background:#8b5cf6;color:#fff;border:0;border-radius:6px;padding:9px 14px;cursor:pointer;margin-right:8px;font-weight:600}"
+".stat{background:#252530;border-radius:8px;padding:14px}.stat small{color:#a0a0b4;display:block}.stat strong{font-size:22px;color:#b888ff}"
+"button{background:#8b5cf6;color:#fff;border:0;border-radius:6px;padding:9px 14px;cursor:pointer;margin:0 8px 8px 0;font-weight:600}"
 "button.sec{background:#2e2e3b}button:hover{filter:brightness(1.1)}"
+"input{background:#121218;color:#f2f2f7;border:1px solid #3c3c4c;border-radius:6px;padding:8px 10px;width:280px;margin-right:8px}"
 ".row{padding:10px;border-bottom:1px solid #2e2e3b}.row:last-child{border-bottom:0}"
 ".pill{display:inline-block;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;margin-right:8px}"
 ".Critical{background:#5a1d24;color:#ff99a4}.Warning{background:#554016;color:#fce100}.Info{background:#24345a;color:#99c2ff}.Fixed{background:#164a22;color:#6ccb5f}"
-"pre{background:#111116;padding:12px;border-radius:6px;overflow:auto;color:#c9d1d9}"
 "</style></head><body><div class=\"wrap\">"
 "<h1>Optimizer Universal Dashboard</h1>"
 "<div class=\"grid\">"
@@ -87,20 +94,24 @@ static const char g_dashboard_html[] =
 "<div class=\"stat\"><small>Health Score</small><strong id=\"s-score\">-</strong></div>"
 "<div class=\"stat\"><small>Active Faults</small><strong id=\"s-faults\">0</strong></div>"
 "<div class=\"stat\"><small>Scan Time</small><strong id=\"s-ms\">-</strong></div>"
+"<div class=\"stat\"><small>Hardware</small><strong id=\"s-hw\">-</strong></div>"
 "</div>"
 "<div class=\"card\">"
+"<div style=\"margin-bottom:10px\"><input id=\"tok\" type=\"password\" placeholder=\"Optional Auth Token (if --auth enabled)\"></div>"
 "<button id=\"b-scan\">Scan System</button>"
 "<button id=\"b-fast\" class=\"sec\">Fast Scan</button>"
 "<button id=\"b-dry\" class=\"sec\">Simulate Auto-Fix</button>"
 "<button id=\"b-fix\">Auto-Fix Safe</button>"
 "<button id=\"b-dns\" class=\"sec\">Flush DNS</button>"
-"<div id=\"status\" style=\"margin-top:10px;color:#a0a0b4\">Ready.</div>"
+"<button id=\"b-rb\" class=\"sec\">Rollback Checkpoints</button>"
+"<div id=\"status\" style=\"margin-top:8px;color:#a0a0b4\">Ready.</div>"
 "</div>"
 "<div class=\"card\"><h3>Findings</h3><div id=\"findings\"></div></div>"
 "<div class=\"card\"><h3>Probe Telemetry</h3><div id=\"probes\"></div></div>"
+"<div class=\"card\"><h3>Rollback Checkpoints</h3><div id=\"rollbacks\"></div></div>"
 "</div><script>"
-"const hdr={'X-Optimizer-Request':'1'};"
 "function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n;}"
+"function hdrs(isPost){const h={};if(isPost)h['X-Optimizer-Request']='1';const t=document.getElementById('tok').value.trim();if(t)h['Authorization']='Bearer '+t;return h;}"
 "function renderReport(r){"
 "document.getElementById('s-plat').textContent=r.platform;"
 "document.getElementById('s-score').textContent=r.healthScore+'/100';"
@@ -115,14 +126,20 @@ static const char g_dashboard_html[] =
 "(r.probes||[]).forEach(p=>{pl.appendChild(el('div','row',p.name+' — '+(p.skipped?('Skipped: '+p.skipReason):(p.durationMs+' ms ('+p.findings+' finding(s))'))));});"
 "}"
 "async function api(url,method){document.getElementById('status').textContent='Running '+url+'...';"
-"const res=await fetch(url,{method:method||'GET',headers:method==='POST'?hdr:{}});const j=await res.json();"
-"if(j.healthScore!==undefined)renderReport(j);document.getElementById('status').textContent='Completed '+url+' ('+res.status+')';}"
+"const res=await fetch(url,{method:method||'GET',headers:hdrs(method==='POST')});const j=await res.json();"
+"if(j.healthScore!==undefined)renderReport(j);"
+"if(j.cpuCores!==undefined)document.getElementById('s-hw').textContent=j.cpuCores+'C / '+j.ramTotalMb+'MB';"
+"if(j.checkpoints){const rl=document.getElementById('rollbacks');rl.replaceChildren();"
+"if(j.checkpoints.length===0)rl.appendChild(el('div','row','No rollback checkpoints.'));"
+"else j.checkpoints.forEach(c=>rl.appendChild(el('div','row',c.id+' -> '+c.target)));}"
+"document.getElementById('status').textContent='Completed '+url+' ('+res.status+')';}"
 "document.getElementById('b-scan').onclick=()=>api('/api/diagnose','GET');"
 "document.getElementById('b-fast').onclick=()=>api('/api/diagnose?fast=1','GET');"
 "document.getElementById('b-dry').onclick=()=>api('/api/autofix?dry=1','POST');"
 "document.getElementById('b-fix').onclick=()=>api('/api/autofix','POST');"
 "document.getElementById('b-dns').onclick=()=>api('/api/dns/flush','POST');"
-"api('/api/diagnose?fast=1','GET');"
+"document.getElementById('b-rb').onclick=()=>api('/api/rollback','GET');"
+"api('/api/hardware','GET');api('/api/diagnose?fast=1','GET');api('/api/rollback','GET');"
 "</script></body></html>";
 
 static int has_csrf_header(const char *req)
@@ -131,7 +148,31 @@ static int has_csrf_header(const char *req)
         || opt_str_istr(req, "\nX-Optimizer-Request: 1") != NULL;
 }
 
-static void handle_client(OptSocket client, const OptPlatformInfo *info)
+static int verify_auth_token(const char *req, const char *expected_token)
+{
+    const char *p;
+    char supplied[128] = {0};
+    size_t i = 0;
+
+    if (!expected_token || !*expected_token) return 1;
+
+    p = opt_str_istr(req, "\nAuthorization: Bearer ");
+    if (p) {
+        p += strlen("\nAuthorization: Bearer ");
+    } else {
+        p = opt_str_istr(req, "\nX-Optimizer-Token: ");
+        if (!p) return 0;
+        p += strlen("\nX-Optimizer-Token: ");
+    }
+
+    while (*p && *p != '\r' && *p != '\n' && i + 1 < sizeof(supplied)) {
+        supplied[i++] = *p++;
+    }
+    supplied[i] = '\0';
+    return opt_const_time_eq(supplied, expected_token);
+}
+
+static void handle_client(OptSocket client, const OptPlatformInfo *info, const char *auth_token)
 {
     char req[4096];
     int n;
@@ -163,6 +204,14 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info)
         return;
     }
 
+    /* Enforce optional/ephemeral bearer token on all /api/* routes */
+    if (strncmp(path, "/api/", 5) == 0 && auth_token && *auth_token) {
+        if (!verify_auth_token(req, auth_token)) {
+            send_http(client, 401, "Unauthorized", "application/json", "{\"error\":\"Valid Bearer or X-Optimizer-Token required\"}", 54);
+            return;
+        }
+    }
+
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/info") == 0) {
         char storage[2048];
         OptBuf b;
@@ -170,8 +219,35 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info)
         opt_buf_append_str(&b, "{\"version\":"); opt_buf_append_json_str(&b, OPT_VERSION);
         opt_buf_append_str(&b, ",\"family\":"); opt_buf_append_json_str(&b, info->family);
         opt_buf_append_str(&b, ",\"osVersion\":"); opt_buf_append_json_str(&b, info->os_version);
+        opt_buf_append_str(&b, ",\"arch\":"); opt_buf_append_json_str(&b, info->arch);
         opt_buf_append_str(&b, ",\"hostname\":"); opt_buf_append_json_str(&b, info->hostname);
+        opt_buf_append_str(&b, ",\"initSystem\":"); opt_buf_append_json_str(&b, info->init_system);
+        opt_buf_append_str(&b, ",\"packageManager\":"); opt_buf_append_json_str(&b, info->pkg_manager);
         opt_buf_append_str(&b, "}");
+        send_http(client, 200, "OK", "application/json", b.data, b.len);
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/hardware") == 0) {
+        OptHardwareInfo hw;
+        char storage[512];
+        OptBuf b;
+        opt_detect_hardware(info, &hw);
+        opt_buf_init(&b, storage, sizeof(storage));
+        opt_buf_appendf(&b, "{\"cpuCores\":%d,\"ramTotalMb\":%llu,\"ramAvailMb\":%llu,\"diskTotalGb\":%llu,\"diskFreeGb\":%llu,\"processRamMb\":%llu,\"processHandles\":%d}",
+            hw.cpu_cores, (unsigned long long)hw.ram_total_mb, (unsigned long long)hw.ram_avail_mb,
+            (unsigned long long)hw.disk_total_gb, (unsigned long long)hw.disk_free_gb,
+            (unsigned long long)hw.proc_ram_mb, hw.proc_handles);
+        send_http(client, 200, "OK", "application/json", b.data, b.len);
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/capabilities") == 0) {
+        char storage[1024];
+        OptBuf b;
+        opt_buf_init(&b, storage, sizeof(storage));
+        opt_buf_append_str(&b, "{\"family\":"); opt_buf_append_json_str(&b, info->family);
+        opt_buf_appendf(&b, ",\"mask\":%llu}", (unsigned long long)info->capabilities);
         send_http(client, 200, "OK", "application/json", b.data, b.len);
         return;
     }
@@ -189,6 +265,15 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info)
             send_http(client, 200, "OK", "application/json", b.data, b.len);
         }
         free(jbuf);
+        return;
+    }
+
+    if (strcmp(method, "GET") == 0 && strcmp(path, "/api/rollback") == 0) {
+        char storage[8192];
+        OptBuf b;
+        opt_buf_init(&b, storage, sizeof(storage));
+        opt_rollback_list(info, &b, 1);
+        send_http(client, 200, "OK", "application/json", b.data, b.len);
         return;
     }
 
@@ -265,9 +350,17 @@ static void handle_client(OptSocket client, const OptPlatformInfo *info)
 
 int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
 {
+    return opt_run_server_ex(info, bind_host, port, NULL, 0);
+}
+
+int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int port, const char *auth_token, int require_auth)
+{
     OptSocket srv;
     struct sockaddr_in addr;
     int reuse = 1;
+    int is_all_ifaces = (bind_host && strcmp(bind_host, "0.0.0.0") == 0);
+    char active_token[64] = {0};
+
 #if OPT_TIER_WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -277,6 +370,12 @@ int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
 #else
     signal(SIGPIPE, SIG_IGN);
 #endif
+
+    if (auth_token && *auth_token) {
+        opt_str_copy(active_token, sizeof(active_token), auth_token);
+    } else if (require_auth || is_all_ifaces) {
+        opt_generate_ephemeral_token(active_token, sizeof(active_token));
+    }
 
     srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv == OPT_INVALID_SOCK) {
@@ -291,7 +390,9 @@ int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)(port > 0 ? port : 8787));
-    if (bind_host && *bind_host && strcmp(bind_host, "0.0.0.0") != 0) {
+    if (is_all_ifaces) {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    } else if (bind_host && *bind_host) {
         if (inet_pton(AF_INET, bind_host, &addr.sin_addr) != 1) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     } else {
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -307,15 +408,17 @@ int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
     }
 
     printf("Optimizer Universal Web Dashboard listening on http://%s:%d\n", bind_host ? bind_host : "127.0.0.1", port);
+    if (active_token[0]) {
+        printf("API Ephemeral Auth Token: %s\n", active_token);
+        printf("Pass 'Authorization: Bearer %s' or 'X-Optimizer-Token: %s' on /api/* requests.\n", active_token, active_token);
+    }
     fflush(stdout);
 
     for (;;) {
         OptSocket client = accept(srv, NULL, NULL);
         if (client == OPT_INVALID_SOCK) continue;
-        handle_client(client, info);
+        handle_client(client, info, active_token[0] ? active_token : NULL);
         opt_close_sock(client);
     }
-
-    /* unreachable */
 }
 #endif

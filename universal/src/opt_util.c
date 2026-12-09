@@ -5,8 +5,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <wincrypt.h>
 #include <direct.h>
 #include <process.h>
+#pragma comment(lib, "advapi32.lib")
 #elif OPT_TIER_POSIX
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -374,4 +376,63 @@ int opt_write_file_atomic(const char *path, const char *data, size_t len)
     remove(tmp_path);
     return 0;
 #endif
+}
+
+int opt_const_time_eq(const char *a, const char *b)
+{
+    size_t la, lb, i;
+    unsigned char diff = 0;
+    if (!a || !b) return 0;
+    la = strlen(a);
+    lb = strlen(b);
+    if (la != lb || la == 0) return 0;
+    for (i = 0; i < la; i++) {
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+void opt_generate_ephemeral_token(char *out, size_t cap)
+{
+    static const char hex[] = "0123456789abcdef";
+    unsigned char raw[16];
+    int filled = 0;
+    size_t i;
+
+    if (!out || cap < 33) {
+        if (out && cap > 0) out[0] = '\0';
+        return;
+    }
+
+#if OPT_TIER_WIN32
+    {
+        HCRYPTPROV hprov = 0;
+        if (CryptAcquireContextA(&hprov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT | CRYPT_SILENT)) {
+            if (CryptGenRandom(hprov, (DWORD)sizeof(raw), raw)) filled = 1;
+            CryptReleaseContext(hprov, 0);
+        }
+    }
+#elif OPT_TIER_POSIX
+    {
+        FILE *fp = fopen("/dev/urandom", "rb");
+        if (fp) {
+            if (fread(raw, 1, sizeof(raw), fp) == sizeof(raw)) filled = 1;
+            fclose(fp);
+        }
+    }
+#endif
+
+    if (!filled) {
+        uint64_t seed = opt_now_ms() ^ ((uint64_t)time(NULL) << 17) ^ (uint64_t)(uintptr_t)out;
+        for (i = 0; i < sizeof(raw); i++) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            raw[i] = (unsigned char)((seed >> 32) & 0xFF);
+        }
+    }
+
+    for (i = 0; i < sizeof(raw); i++) {
+        out[i * 2] = hex[(raw[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hex[raw[i] & 0x0F];
+    }
+    out[32] = '\0';
 }

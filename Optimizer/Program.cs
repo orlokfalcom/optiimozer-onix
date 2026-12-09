@@ -117,26 +117,49 @@ namespace Optimizer {
                 string arg = rawFirst.ToLowerInvariant();
                 DiagnosticScanOptions scanOpts = ParseScanOptions(switches);
 
+                if (arg == "/info" || arg == "--info")
+                {
+                    SILENT_MODE = true;
+                    PlatformInfo p = PlatformManager.Current;
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(p, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/capabilities" || arg == "--capabilities")
+                {
+                    SILENT_MODE = true;
+                    PlatformInfo p = PlatformManager.Current;
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(new
+                    {
+                        Family = p.Family.ToString(),
+                        Capabilities = p.Capabilities.ToString()
+                    }, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(0);
+                    return;
+                }
+
                 // UNSAFE mode switch (allows running on Windows Server 2008+)
-                if (arg == "/unsafe")
+                if (arg == "/unsafe" || arg == "--unsafe")
                 {
                     UNSAFE_MODE = true;
                     StartMainForm();
                     return;
                 }
 
-                if (arg == "/repair")
+                if (arg == "/repair" || arg == "--repair")
                 {
                     Utilities.Repair(true);
                     return;
                 }
 
-                if (arg == "/diagnose" || arg.StartsWith("/diagnose="))
+                if (arg == "/diagnose" || arg == "--diagnose" || arg.StartsWith("/diagnose=") || arg.StartsWith("--diagnose="))
                 {
                     SILENT_MODE = true;
                     LoadSettings();
-                    string outputPath = arg.StartsWith("/diagnose=")
-                        ? rawFirst.Substring("/diagnose=".Length).Trim('"')
+                    int eq = rawFirst.IndexOf('=');
+                    string outputPath = eq > 0
+                        ? rawFirst.Substring(eq + 1).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "DiagnosticReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
                     DiagnosticReport report = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
                     FaultDetectionEngine.ExportReport(report, outputPath);
@@ -144,12 +167,13 @@ namespace Optimizer {
                     return;
                 }
 
-                if (arg == "/autofix" || arg.StartsWith("/autofix="))
+                if (arg == "/autofix" || arg == "--autofix" || arg.StartsWith("/autofix=") || arg.StartsWith("--autofix="))
                 {
                     SILENT_MODE = true;
                     LoadSettings();
-                    string outputPath = arg.StartsWith("/autofix=")
-                        ? rawFirst.Substring("/autofix=".Length).Trim('"')
+                    int eq = rawFirst.IndexOf('=');
+                    string outputPath = eq > 0
+                        ? rawFirst.Substring(eq + 1).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "AutoFixReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
                     DiagnosticReport report = FaultDetectionEngine.ScanAll(null, default(CancellationToken), scanOpts);
                     FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings, null, default(CancellationToken), scanOpts.DryRun).GetAwaiter().GetResult();
@@ -163,11 +187,12 @@ namespace Optimizer {
                     return;
                 }
 
-                if (arg.StartsWith("/apply="))
+                if (arg.StartsWith("/apply=") || arg.StartsWith("--apply=") || arg.StartsWith("--universal-config=") || arg.StartsWith("/universal-config="))
                 {
                     SILENT_MODE = true;
                     LoadSettings();
-                    string templatePath = rawFirst.Substring("/apply=".Length).Trim('"');
+                    int eq = rawFirst.IndexOf('=');
+                    string templatePath = rawFirst.Substring(eq + 1).Trim('"');
                     bool ok = UniversalConfigRunner.ApplyFile(templatePath, scanOpts.DryRun);
                     Environment.Exit(ok ? 0 : 1);
                     return;

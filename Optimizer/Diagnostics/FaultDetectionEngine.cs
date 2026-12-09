@@ -48,6 +48,8 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "APP_LOG", Name = "Optimizer Runtime Error Log Analysis", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeErrorLogAnalysis },
             new ProbeDescriptor { Id = "UNI_PROC_HEALTH", Name = "Process Memory & Handle/FD Pressure", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeProcessPressure },
             new ProbeDescriptor { Id = "UNI_HOSTS", Name = "Hosts File Token & Permission Integrity", RequiredCapabilities = PlatformCapabilities.HostsFile, Heavy = false, Run = ProbeHostsFileIntegrity },
+            new ProbeDescriptor { Id = "UNI_HOSTS_LOCK", Name = "Hosts File Read-Only Write Lock", RequiredCapabilities = PlatformCapabilities.HostsFile, Heavy = false, Run = ProbeHostsReadOnlyLock },
+            new ProbeDescriptor { Id = "UNI_LOOPBACK", Name = "Localhost Loopback Resolution Integrity", RequiredCapabilities = PlatformCapabilities.DnsResolution, Heavy = false, Run = ProbeLocalhostLoopback },
             new ProbeDescriptor { Id = "UNI_PATH", Name = "Environment PATH Hygiene & Security", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeEnvironmentPathIntegrity },
 
             // Fast POSIX probes (Linux / macOS / BSD / UNIX)
@@ -755,6 +757,66 @@ namespace Optimizer {
                             HostsHelper.SaveHosts(currentLines);
                             string rbId = RollbackManager.CommitSnapshot(snap);
                             return FixOutcome.Ok(string.Format("Commented out {0} malformed hosts line(s).", malformed.Count), rbId);
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeHostsReadOnlyLock(List<FaultFinding> findings, CancellationToken ct)
+        {
+            string hostsPath = PlatformManager.Current.HostsFilePath;
+            if (string.IsNullOrWhiteSpace(hostsPath) || !File.Exists(hostsPath)) return;
+            try
+            {
+                FileInfo fi = new FileInfo(hostsPath);
+                if (fi.IsReadOnly)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_HOSTS_READONLY",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Info,
+                        FixSafety.SafeAuto,
+                        "System hosts file is locked as Read-Only",
+                        "The Read-Only attribute prevents hosts editor updates and automated DNS blocklist maintenance.",
+                        "Previous security lock or manual attribute flag on the hosts file.",
+                        hostsPath + " (ReadOnly=true)",
+                        "Clear the Read-Only attribute on the hosts file.",
+                        token =>
+                        {
+                            HostsHelper.ReadOnly(false);
+                            return FixOutcome.Ok("Cleared Read-Only attribute on " + hostsPath + ".");
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeLocalhostLoopback(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                IPAddress[] addrs = Dns.GetHostAddresses("localhost");
+                bool ok = addrs != null && addrs.Any(IPAddress.IsLoopback);
+                if (!ok)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_LOCALHOST_LOOPBACK_BROKEN",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Critical,
+                        FixSafety.SafeAuto,
+                        "Localhost does not resolve to a loopback address (127.0.0.1 / ::1)",
+                        "Broken localhost resolution breaks local development servers, IPC, and OS services.",
+                        "Corrupted hosts mapping or hijacked local DNS resolver.",
+                        "Dns.GetHostAddresses(\"localhost\") returned no loopback IP",
+                        "Back up hosts and append standard '127.0.0.1 localhost' entry.",
+                        token =>
+                        {
+                            RollbackSnapshot snap = RollbackManager.BeginSnapshot("NET_LOCALHOST_LOOPBACK_BROKEN", "Restore localhost loopback mapping");
+                            RollbackManager.CaptureFile(snap, PlatformManager.Current.HostsFilePath);
+                            HostsHelper.AddEntry("127.0.0.1 localhost");
+                            string rbId = RollbackManager.CommitSnapshot(snap);
+                            return FixOutcome.Ok("Restored '127.0.0.1 localhost' mapping in hosts file.", rbId);
                         }));
                 }
             }

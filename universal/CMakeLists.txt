@@ -7,34 +7,37 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(OPT_BARE_C99 "Build strictly with ISO C99 standard library headers only" OFF)
 
-set(OPT_SOURCES
+set(OPT_CORE_SOURCES
     src/opt_util.c
     src/opt_platform.c
     src/opt_diag.c
     src/opt_modules.c
     src/opt_tui.c
     src/opt_server.c
-    src/opt_main.c
 )
 
-add_executable(optimizer-uni ${OPT_SOURCES})
+add_executable(optimizer-uni ${OPT_CORE_SOURCES} src/opt_main.c)
+add_executable(opt_tests ${OPT_CORE_SOURCES} tests/opt_tests.c)
 
-if(OPT_BARE_C99)
-    target_compile_definitions(optimizer-uni PRIVATE OPT_BARE_C99=1)
-elseif(WIN32)
-    target_link_libraries(optimizer-uni PRIVATE ws2_32 advapi32 psapi user32)
-else()
-    find_package(Threads REQUIRED)
-    target_link_libraries(optimizer-uni PRIVATE Threads::Threads)
-endif()
+foreach(tgt optimizer-uni opt_tests)
+    if(OPT_BARE_C99)
+        target_compile_definitions(${tgt} PRIVATE OPT_BARE_C99=1)
+    elseif(WIN32)
+        target_link_libraries(${tgt} PRIVATE ws2_32 advapi32 psapi user32)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(${tgt} PRIVATE Threads::Threads)
+    endif()
 
-if(MSVC)
-    target_compile_options(optimizer-uni PRIVATE /O2 /W3)
-else()
-    target_compile_options(optimizer-uni PRIVATE -O2 -Wall -Wextra)
-endif()
+    if(MSVC)
+        target_compile_options(${tgt} PRIVATE /O2 /W3)
+    else()
+        target_compile_options(${tgt} PRIVATE -O2 -Wall -Wextra)
+    endif()
+endforeach()
 
 enable_testing()
+add_test(NAME opt_unit_tests COMMAND opt_tests)
 add_test(NAME opt_info COMMAND optimizer-uni info --json)
 add_test(NAME opt_caps COMMAND optimizer-uni capabilities --json)
 add_test(NAME opt_diag_fast COMMAND optimizer-uni diagnose --fast --parallel=4 --json)

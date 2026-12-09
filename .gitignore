@@ -259,3 +259,13 @@ paket-files/
 # Python Tools for Visual Studio (PTVS)
 __pycache__/
 *.pyc
+
+# Universal ISO C99 native build outputs
+universal/optimizer-uni
+universal/optimizer-uni.exe
+universal/optimizer-uni-bare
+universal/optimizer-uni-bare.exe
+universal/opt_tests
+universal/opt_tests.exe
+universal/build/
+optimizer-universal-report.json

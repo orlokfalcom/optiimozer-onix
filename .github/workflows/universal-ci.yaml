@@ -27,7 +27,7 @@ jobs:
           ./optimizer-uni autofix --dry-run --fast --json
           ./optimizer-uni apply ../templates/template-universal.json --dry-run --json
 
-      - name: Build & Test Windows MSVC (Native + Bare C99)
+      - name: Build & Test Windows MSVC (Native + Bare C99 + Unit Tests)
         if: runner.os == 'Windows'
         shell: cmd
         working-directory: universal
@@ -42,6 +42,13 @@ jobs:
           optimizer-uni.exe apply ..\templates\template-universal.json --dry-run --json
           optimizer-uni-bare.exe info --json
           optimizer-uni-bare.exe diagnose --fast --json
+
+      - name: CMake + CTest Verification
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S universal -B universal/build
+          cmake --build universal/build
+          ctest --test-dir universal/build --output-on-failure
 
   desktop-windows:
     name: Optimizer Desktop (.NET Framework 4.8)

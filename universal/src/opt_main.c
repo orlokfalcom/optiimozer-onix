@@ -28,17 +28,20 @@ static void print_usage(void)
     printf("  --fast                   Skip heavy probes for sub-second scan\n");
     printf("  --parallel=N             Limit concurrent diagnostic workers (1..8)\n");
     printf("  --dry-run                Simulate repairs without modifying the system\n");
-    printf("  --host=127.0.0.1         Bind address for 'serve'\n");
+    printf("  --host=127.0.0.1         Bind address for 'serve' (0.0.0.0 auto-enables --auth)\n");
     printf("  --port=8787              TCP port for 'serve'\n");
+    printf("  --auth                   Enable ephemeral bearer token auth on 'serve'\n");
+    printf("  --token=<secret>         Use explicit bearer token on 'serve'\n");
     printf("  --version, --help        Show version or help\n");
 }
 
 int main(int argc, char **argv)
 {
     OptPlatformInfo info;
-    int as_json = 0, dry_run = 0, fast_mode = 0, parallel = 0, port = 8787;
+    int as_json = 0, dry_run = 0, fast_mode = 0, parallel = 0, port = 8787, require_auth = 0;
     const char *export_path = NULL;
     const char *bind_host = "127.0.0.1";
+    const char *auth_token = NULL;
     char *pos_args[32];
     int pos_count = 0, i;
 
@@ -49,6 +52,8 @@ int main(int argc, char **argv)
         if (strcmp(a, "--json") == 0) as_json = 1;
         else if (strcmp(a, "--dry-run") == 0) dry_run = 1;
         else if (strcmp(a, "--fast") == 0) fast_mode = 1;
+        else if (strcmp(a, "--auth") == 0) require_auth = 1;
+        else if (strncmp(a, "--token=", 8) == 0) { auth_token = a + 8; require_auth = 1; }
         else if (strncmp(a, "--parallel=", 11) == 0) parallel = atoi(a + 11);
         else if (strncmp(a, "--export=", 9) == 0) export_path = a + 9;
         else if (strncmp(a, "--host=", 7) == 0) bind_host = a + 7;
@@ -154,7 +159,7 @@ int main(int argc, char **argv)
         }
 
         if (strcmp(cmd, "tui") == 0) return opt_run_tui(&info);
-        if (strcmp(cmd, "serve") == 0) return opt_run_server(&info, bind_host, port);
+        if (strcmp(cmd, "serve") == 0) return opt_run_server_ex(&info, bind_host, port, auth_token, require_auth);
 
         fprintf(stderr, "Unknown command: %s\nRun 'optimizer-uni --help' for usage.\n", cmd);
         return 1;

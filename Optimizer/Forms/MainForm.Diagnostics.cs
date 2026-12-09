@@ -11,15 +11,15 @@ using System.Windows.Forms;
 
 namespace Optimizer {
     public sealed partial class MainForm {
-        enum DiagViewMode { All, Critical, AutoFixable, Fixed, RuntimeLog }
+        enum DiagViewMode { All, Critical, AutoFixable, Fixed, Telemetry, RuntimeLog }
 
         TabPage diagnosticsTab;
         ToolStripMenuItem trayDiagnostics;
         CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
         StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
         FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
-        FluentButton _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
-        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterRuntime, _diagToggleSelect;
+        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterRuntime, _diagToggleSelect;
         TextBox _diagSearch;
         BusyBar _diagBusy;
         FaultList _diagFaultList;
@@ -62,13 +62,15 @@ namespace Optimizer {
             _diagStatus.AutoEllipsis = true;
             _diagBusy = new BusyBar();
             _diagScanBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont };
+            _diagFastScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagAutoFixBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont, Enabled = false };
+            _diagDryRunBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagFixSelectedBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagRollbackBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagExportBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
-            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn });
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn });
 
-            // Findings / Runtime Log Card
+            // Findings / Telemetry / Runtime Log Card
             _diagListCard = NewCard(diagnosticsTab);
             _diagListCap = NewLabel(_diagListCard, 11f, Typography.Weight.Semibold, LabelTone.Primary);
             _diagCount = NewLabel(_diagListCard, 9f, Typography.Weight.Regular, LabelTone.Secondary);
@@ -77,6 +79,7 @@ namespace Optimizer {
             _diagFilterCrit = NewLink(_diagListCard);
             _diagFilterAuto = NewLink(_diagListCard);
             _diagFilterFixed = NewLink(_diagListCard);
+            _diagFilterTelemetry = NewLink(_diagListCard);
             _diagFilterRuntime = NewLink(_diagListCard);
             _diagToggleSelect = NewLink(_diagListCard);
             _diagSearch = new TextBox { Font = Typography.Get(10f, Typography.Weight.Regular) };
@@ -95,8 +98,10 @@ namespace Optimizer {
             _diagDetailCard.Controls.Add(_diagFixSingleBtn);
 
             // Wire events
-            _diagScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync();
-            _diagAutoFixBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync();
+            _diagScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync(fastMode: false);
+            _diagFastScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync(fastMode: true);
+            _diagAutoFixBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync(dryRun: false);
+            _diagDryRunBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync(dryRun: true);
             _diagFixSelectedBtn.Click += async (s, e) => await RunFixSelectedAsync();
             _diagFixSingleBtn.Click += async (s, e) => await RunFixSingleAsync();
             _diagRollbackBtn.Click += (s, e) => RunRollbackLastFix();
@@ -107,6 +112,7 @@ namespace Optimizer {
             _diagFilterCrit.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Critical);
             _diagFilterAuto.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.AutoFixable);
             _diagFilterFixed.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fixed);
+            _diagFilterTelemetry.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Telemetry);
             _diagFilterRuntime.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.RuntimeLog);
             _diagToggleSelect.LinkClicked += (s, e) =>
             {
@@ -200,7 +206,9 @@ namespace Optimizer {
                 _diagStatus.Text = T("diagIdleStatus", "Run a deep system scan to detect Windows & Optimizer faults and repair them automatically with rollback checkpoints.");
             }
             _diagScanBtn.Text = _diagBusyFlag ? T("diagCancel", "Cancel") : T("diagScanNow", "Scan System");
+            _diagFastScanBtn.Text = T("diagFastScan", "Fast Scan");
             _diagAutoFixBtn.Text = T("diagAutoFixAll", "Auto-Fix Safe Issues");
+            _diagDryRunBtn.Text = T("diagDryRun", "Simulate Fix");
             _diagFixSelectedBtn.Text = T("diagFixSelected", "Fix Selected");
             _diagRollbackBtn.Text = T("diagRollback", "Rollback Last Fix");
             _diagExportBtn.Text = T("diagExport", "Export Report");
@@ -209,17 +217,20 @@ namespace Optimizer {
 
             _diagListCap.Text = _diagMode == DiagViewMode.RuntimeLog
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
-                : T("diagFindingsCap", "Detected System & Application Faults");
+                : (_diagMode == DiagViewMode.Telemetry
+                    ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
+                    : T("diagFindingsCap", "Detected System & Application Faults"));
             _diagFilterAll.Text = T("diagFilterAll", "All");
             _diagFilterCrit.Text = T("diagFilterCritical", "Critical");
             _diagFilterAuto.Text = T("diagFilterAutoFix", "Auto-Fixable");
             _diagFilterFixed.Text = T("diagFilterFixed", "Fixed");
+            _diagFilterTelemetry.Text = T("diagFilterTelemetry", "Telemetry");
             _diagFilterRuntime.Text = T("diagFilterRuntime", "Runtime Self-Healing");
             _diagToggleSelect.Text = T("diagSelectAll", "Toggle selection");
 
             SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 18 deep failure-detection probes across Windows and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 26 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
 
             _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
@@ -230,28 +241,63 @@ namespace Optimizer {
         void SetDiagViewMode(DiagViewMode mode)
         {
             _diagMode = mode;
-            bool runtime = mode == DiagViewMode.RuntimeLog;
-            _diagFaultList.Visible = !runtime;
-            _diagToggleSelect.Visible = !runtime;
-            _diagSearch.Visible = !runtime;
-            _diagRuntimeList.Visible = runtime;
-            _diagMetricsLbl.Visible = runtime;
-            _diagClearRuntimeBtn.Visible = runtime;
+            bool listView = mode == DiagViewMode.RuntimeLog || mode == DiagViewMode.Telemetry;
+            _diagFaultList.Visible = !listView;
+            _diagToggleSelect.Visible = !listView;
+            _diagSearch.Visible = !listView;
+            _diagRuntimeList.Visible = listView;
+            _diagMetricsLbl.Visible = listView;
+            _diagClearRuntimeBtn.Visible = mode == DiagViewMode.RuntimeLog;
 
-            _diagListCap.Text = runtime
+            _diagListCap.Text = mode == DiagViewMode.RuntimeLog
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
-                : T("diagFindingsCap", "Detected System & Application Faults");
+                : (mode == DiagViewMode.Telemetry
+                    ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
+                    : T("diagFindingsCap", "Detected System & Application Faults"));
 
-            if (runtime)
+            if (mode == DiagViewMode.RuntimeLog)
             {
                 RefreshDiagnosticsRuntimeList();
                 UpdateProcessMetricsLabel();
+            }
+            else if (mode == DiagViewMode.Telemetry)
+            {
+                RefreshDiagnosticsTelemetryList();
             }
             else
             {
                 ApplyDiagnosticsFilter();
             }
             LayoutDiagnosticsTab();
+        }
+
+        void RefreshDiagnosticsTelemetryList()
+        {
+            if (_diagRuntimeList == null) return;
+            _diagRuntimeList.BeginUpdate();
+            _diagRuntimeList.Items.Clear();
+            if (_diagLastReport == null || _diagLastReport.ProbeTimings == null || _diagLastReport.ProbeTimings.Count == 0)
+            {
+                _diagMetricsLbl.Text = string.Format("Platform: {0} ({1})", PlatformManager.Current.Family, PlatformManager.Current.Architecture);
+                _diagRuntimeList.Items.Add(T("diagNoTelemetry", "Run a diagnostic scan to view per-probe execution timings."));
+                _diagCount.Text = "0 probes";
+            }
+            else
+            {
+                _diagMetricsLbl.Text = string.Format("Platform: {0}  |  Workers: {1}  |  Mode: {2}  |  Total: {3} ms",
+                    _diagLastReport.PlatformFamily,
+                    _diagLastReport.WorkerCount,
+                    _diagLastReport.FastMode ? "Fast" : "Full",
+                    _diagLastReport.ScanDurationMs);
+                foreach (ProbeExecutionSummary p in _diagLastReport.ProbeTimings)
+                {
+                    string tag = p.Skipped ? "[SKIP]" : (string.IsNullOrEmpty(p.Error) ? "[OK]" : "[ERR]");
+                    string detail = p.Skipped ? p.SkipReason : string.Format("{0} ms  |  {1} finding(s)", p.DurationMs, p.FindingsCount);
+                    _diagRuntimeList.Items.Add(string.Format("{0} {1} ({2}) — {3}", tag, p.ProbeName, p.ProbeId, detail));
+                }
+                _diagCount.Text = string.Format("{0} probes", _diagLastReport.ProbeTimings.Count);
+            }
+            _diagRuntimeList.EndUpdate();
         }
 
         void UpdateProcessMetricsLabel()
@@ -294,7 +340,7 @@ namespace Optimizer {
             _diagCount.Text = string.Format(T("diagIncidentCount", "{0} incident(s)"), incidents.Count);
         }
 
-        async Task RunDiagnosticsScanAsync()
+        async Task RunDiagnosticsScanAsync(bool fastMode = false)
         {
             if (_diagBusyFlag)
             {
@@ -302,8 +348,8 @@ namespace Optimizer {
                 return;
             }
 
-            SetDiagBusy(true, T("diagScanningStart", "Initializing 18 diagnostic probes..."));
-            if (_diagMode == DiagViewMode.RuntimeLog) SetDiagViewMode(DiagViewMode.All);
+            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 26 parallel diagnostic probes..."));
+            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry) SetDiagViewMode(DiagViewMode.All);
 
             _diagCts = new CancellationTokenSource();
             var progress = new Progress<DiagnosticProgress>(p =>
@@ -311,9 +357,11 @@ namespace Optimizer {
                 _diagStatus.Text = p.StatusMessage;
             });
 
+            DiagnosticScanOptions opts = new DiagnosticScanOptions { FastMode = fastMode, MaxParallelism = 0, DryRun = false };
+
             try
             {
-                DiagnosticReport report = await FaultDetectionEngine.ScanAllAsync(progress, _diagCts.Token);
+                DiagnosticReport report = await FaultDetectionEngine.ScanAllAsync(progress, _diagCts.Token, opts);
                 _diagLastReport = report;
                 _diagAllFindings.Clear();
                 _diagAllFindings.AddRange(report.Findings);
@@ -321,11 +369,13 @@ namespace Optimizer {
                 ApplyDiagnosticsFilter();
                 UpdateDiagnosticsStats();
                 _diagStatus.Text = string.Format(
-                    T("diagScanComplete", "Scan completed in {0:0.0}s — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable)."),
+                    T("diagScanComplete", "Scan completed in {0:0.0}s ({4} workers, {5}) — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable)."),
                     report.ScanDurationMs / 1000.0,
                     report.HealthScore,
                     report.Findings.Count,
-                    report.Findings.Count(f => f.IsSafeAutoFix));
+                    report.Findings.Count(f => f.IsSafeAutoFix),
+                    report.WorkerCount,
+                    report.PlatformFamily);
             }
             catch (OperationCanceledException)
             {
@@ -343,27 +393,36 @@ namespace Optimizer {
             }
         }
 
-        async Task RunAutoFixAllSafeAsync()
+        async Task RunAutoFixAllSafeAsync(bool dryRun = false)
         {
             if (_diagBusyFlag) return;
             int safeCount = _diagAllFindings.Count(f => f.IsSafeAutoFix);
             if (safeCount == 0) return;
 
-            SetDiagBusy(true, T("diagAutoFixing", "Running automatic bug-fixing engine on safe issues..."));
+            SetDiagBusy(true, dryRun ? T("diagSimulating", "Simulating auto-repairs (dry-run)...") : T("diagAutoFixing", "Running automatic bug-fixing engine on safe issues..."));
             _diagCts = new CancellationTokenSource();
             var progress = new Progress<DiagnosticProgress>(p => { _diagStatus.Text = p.StatusMessage; });
 
             try
             {
-                int fixedCount = await FaultDetectionEngine.AutoFixAllSafeAsync(_diagAllFindings, progress, _diagCts.Token);
+                int fixedCount = await FaultDetectionEngine.AutoFixAllSafeAsync(_diagAllFindings, progress, _diagCts.Token, dryRun);
+                List<ProbeExecutionSummary> prevTimings = _diagLastReport != null ? _diagLastReport.ProbeTimings : new List<ProbeExecutionSummary>();
+                int prevWorkers = _diagLastReport != null ? _diagLastReport.WorkerCount : 0;
+                bool prevFast = _diagLastReport != null && _diagLastReport.FastMode;
+
                 _diagLastReport = FaultDetectionEngine.BuildReport(_diagAllFindings, _diagLastReport != null ? _diagLastReport.ScanDurationMs : 0);
+                _diagLastReport.ProbeTimings = prevTimings;
+                _diagLastReport.WorkerCount = prevWorkers;
+                _diagLastReport.FastMode = prevFast;
+                _diagLastReport.DryRun = dryRun;
+
                 ApplyDiagnosticsFilter();
                 UpdateDiagnosticsStats();
-                if (_diagAllFindings.Any(f => f.Status == FaultStatus.Fixed && f.RequiresRestart)) ShowRestartNeeded();
+                if (!dryRun && _diagAllFindings.Any(f => f.Status == FaultStatus.Fixed && f.RequiresRestart)) ShowRestartNeeded();
 
-                _diagStatus.Text = string.Format(
-                    T("diagAutoFixDone", "Auto-Repair complete: {0} of {1} safe issue(s) fixed. New Health Score: {2}/100."),
-                    fixedCount, safeCount, _diagLastReport.HealthScore);
+                _diagStatus.Text = dryRun
+                    ? string.Format(T("diagDryRunDone", "[DRY-RUN] Simulated {0} safe auto-fix(es). No system changes were made."), fixedCount)
+                    : string.Format(T("diagAutoFixDone", "Auto-Repair complete: {0} of {1} safe issue(s) fixed. New Health Score: {2}/100."), fixedCount, safeCount, _diagLastReport.HealthScore);
             }
             finally
             {
@@ -539,7 +598,10 @@ namespace Optimizer {
         void UpdateDiagnosticsButtons()
         {
             bool idle = !_diagBusyFlag;
-            _diagAutoFixBtn.Enabled = idle && _diagAllFindings.Any(f => f.IsSafeAutoFix);
+            bool hasSafe = _diagAllFindings.Any(f => f.IsSafeAutoFix);
+            _diagFastScanBtn.Enabled = idle;
+            _diagAutoFixBtn.Enabled = idle && hasSafe;
+            _diagDryRunBtn.Enabled = idle && hasSafe;
             _diagFixSelectedBtn.Enabled = idle && _diagAllFindings.Any(f => f.Selected && f.CanAutoFix);
             _diagExportBtn.Enabled = idle && _diagLastReport != null;
             _diagRollbackBtn.Enabled = idle && RollbackManager.GetLatestRestorableSnapshot() != null;
@@ -641,7 +703,7 @@ namespace Optimizer {
             y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
 
             int bh = Draw.SI(34), bgap = Draw.SI(8);
-            FluentButton[] buttons = { _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn };
+            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn };
             int bx = pad;
             foreach (FluentButton b in buttons)
             {
@@ -670,7 +732,7 @@ namespace Optimizer {
             y += Draw.SI(28);
 
             // Filter links row
-            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterRuntime };
+            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterRuntime };
             int fx = pad;
             int linkH = Draw.SI(22);
             foreach (LinkLabel l in filters)
@@ -686,12 +748,12 @@ namespace Optimizer {
             }
             y += linkH + Draw.SI(8);
 
-            if (_diagMode == DiagViewMode.RuntimeLog)
+            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry)
             {
-                int clearW = ButtonWidth(_diagClearRuntimeBtn, Draw.SI(110));
+                int clearW = _diagClearRuntimeBtn.Visible ? ButtonWidth(_diagClearRuntimeBtn, Draw.SI(110)) : 0;
                 int clearH = Draw.SI(30);
-                Place(_diagMetricsLbl, pad, y + Draw.SI(4), Math.Max(Draw.SI(100), inner - clearW - Draw.SI(12)), Draw.SI(22));
-                Place(_diagClearRuntimeBtn, w - pad - clearW, y, clearW, clearH);
+                Place(_diagMetricsLbl, pad, y + Draw.SI(4), Math.Max(Draw.SI(100), inner - (clearW > 0 ? clearW + Draw.SI(12) : 0)), Draw.SI(22));
+                if (_diagClearRuntimeBtn.Visible) Place(_diagClearRuntimeBtn, w - pad - clearW, y, clearW, clearH);
                 y += clearH + Draw.SI(8);
 
                 Place(_diagRuntimeList, pad, y, inner, Math.Max(Draw.SI(100), h - y - pad));
