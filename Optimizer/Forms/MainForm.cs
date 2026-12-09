@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -104,6 +104,7 @@ namespace Optimizer {
         bool _disableCleaner;
         bool _disableIntegrator;
         bool _disablePinger;
+        bool _suppressLangChange;
 
         private int GetItemPadding()
         {
@@ -117,106 +118,99 @@ namespace Optimizer {
 
         private void CheckForUpdate(bool silentCheck = false)
         {
-            WebClient client = new WebClient
+            using (WebClient client = new WebClient { Encoding = Encoding.UTF8 })
             {
-                Encoding = Encoding.UTF8
-            };
-
-            string latestVersion = string.Empty;
-            try
-            {
-                latestVersion = client.DownloadString(_latestVersionLink).Trim();
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError("MainForm.CheckForUpdate", ex.Message, ex.StackTrace);
-                FluentMessageBox.Show(ex.Message, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(latestVersion))
-            {
-                bool conversionSuccess = float.TryParse(latestVersion, out float latestVersionFloat);
-                if (!conversionSuccess)
+                string latestVersion = string.Empty;
+                try
                 {
+                    latestVersion = client.DownloadString(_latestVersionLink).Trim();
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("MainForm.CheckForUpdate", ex.Message, ex.StackTrace);
+                    if (!silentCheck) FluentMessageBox.Show(ex.Message, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
-                if (latestVersionFloat > Program.GetCurrentVersionToFloat())
+                if (!string.IsNullOrEmpty(latestVersion))
                 {
-                    if (silentCheck)
+                    bool conversionSuccess = float.TryParse(latestVersion, NumberStyles.Float, CultureInfo.InvariantCulture, out float latestVersionFloat);
+                    if (!conversionSuccess)
                     {
-                        picUpdate.Visible = true;
                         return;
                     }
 
-                    _updateForm = new UpdateForm(_newVersionMessage, true, ParseChangelog(), latestVersion);
-                    if (_updateForm.ShowDialog() == DialogResult.Yes)
+                    if (latestVersionFloat > Program.GetCurrentVersionToFloat())
                     {
-                        try
+                        if (silentCheck)
                         {
-                            Assembly currentAssembly = Assembly.GetEntryAssembly();
-
-                            if (currentAssembly == null)
-                            {
-                                currentAssembly = Assembly.GetCallingAssembly();
-                            }
-
-                            string appFolder = Path.GetDirectoryName(currentAssembly.Location);
-                            string appName = Path.GetFileNameWithoutExtension(currentAssembly.Location);
-                            string appExtension = Path.GetExtension(currentAssembly.Location);
-
-                            string archiveFile = Path.Combine(appFolder, "Optimizer_old" + appExtension);
-                            string appFile = Path.Combine(appFolder, appName + appExtension);
-                            string tempFile = Path.Combine(appFolder, "Optimizer_tmp" + appExtension);
-
-                            // DOWNLOAD NEW VERSION
-                            client.DownloadFile(NewDownloadLink(latestVersion), tempFile);
-
-                            // DELETE PREVIOUS BACK-UP
-                            if (File.Exists(archiveFile))
-                            {
-                                File.Delete(archiveFile);
-                            }
-
-                            // MAKE BACK-UP
-                            File.Move(appFile, archiveFile);
-
-                            // PATCH
-                            File.Move(tempFile, appFile);
-
-                            // BYPASS SINGLE-INSTANCE MECHANISM
-                            _trayMenu = false;
-                            if (Program.MUTEX != null)
-                            {
-                                Program.MUTEX.ReleaseMutex();
-                                Program.MUTEX.Dispose();
-                                Program.MUTEX = null;
-                            }
-
-                            Application.Restart();
+                            picUpdate.Visible = true;
+                            return;
                         }
-                        catch (Exception ex)
+
+                        _updateForm = new UpdateForm(_newVersionMessage, true, ParseChangelog(), latestVersion);
+                        if (_updateForm.ShowDialog() == DialogResult.Yes)
                         {
-                            Logger.LogError("MainForm.CheckForUpdate", ex.Message, ex.StackTrace);
-                            FluentMessageBox.Show(ex.Message);
+                            try
+                            {
+                                Assembly currentAssembly = Assembly.GetEntryAssembly() ?? Assembly.GetCallingAssembly();
+
+                                string appFolder = Path.GetDirectoryName(currentAssembly.Location);
+                                string appName = Path.GetFileNameWithoutExtension(currentAssembly.Location);
+                                string appExtension = Path.GetExtension(currentAssembly.Location);
+
+                                string archiveFile = Path.Combine(appFolder, "Optimizer_old" + appExtension);
+                                string appFile = Path.Combine(appFolder, appName + appExtension);
+                                string tempFile = Path.Combine(appFolder, "Optimizer_tmp" + appExtension);
+
+                                // DOWNLOAD NEW VERSION
+                                client.DownloadFile(NewDownloadLink(latestVersion), tempFile);
+
+                                // DELETE PREVIOUS BACK-UP
+                                if (File.Exists(archiveFile))
+                                {
+                                    File.Delete(archiveFile);
+                                }
+
+                                // MAKE BACK-UP
+                                File.Move(appFile, archiveFile);
+
+                                // PATCH
+                                File.Move(tempFile, appFile);
+
+                                // BYPASS SINGLE-INSTANCE MECHANISM
+                                _trayMenu = false;
+                                if (Program.MUTEX != null)
+                                {
+                                    Program.MUTEX.ReleaseMutex();
+                                    Program.MUTEX.Dispose();
+                                    Program.MUTEX = null;
+                                }
+
+                                Application.Restart();
+                            }
+                            catch (Exception ex)
+                            {
+                                Logger.LogError("MainForm.CheckForUpdate", ex.Message, ex.StackTrace);
+                                FluentMessageBox.Show(ex.Message);
+                            }
                         }
                     }
-                }
-                else if (latestVersionFloat == Program.GetCurrentVersionToFloat())
-                {
-                    if (!silentCheck)
+                    else if (latestVersionFloat == Program.GetCurrentVersionToFloat())
                     {
-                        _updateForm = new UpdateForm(_noNewVersionMessage, false, string.Empty, latestVersion);
-                        _updateForm.ShowDialog();
+                        if (!silentCheck)
+                        {
+                            _updateForm = new UpdateForm(_noNewVersionMessage, false, string.Empty, latestVersion);
+                            _updateForm.ShowDialog();
+                        }
                     }
-                }
-                else
-                {
-                    if (!silentCheck)
+                    else
                     {
-                        _updateForm = new UpdateForm(_betaVersionMessage, false, string.Empty, latestVersion);
-                        _updateForm.ShowDialog();
+                        if (!silentCheck)
+                        {
+                            _updateForm = new UpdateForm(_betaVersionMessage, false, string.Empty, latestVersion);
+                            _updateForm.ShowDialog();
+                        }
                     }
                 }
             }
@@ -746,85 +740,85 @@ namespace Optimizer {
         {
             try
             {
-                performanceSw.Label.Tag = OptionsHelper.TranslationList["performanceTip"].ToString();
-                noMenuDelaySw.Label.Tag = OptionsHelper.TranslationList["noMenuDelaySw"].ToString();
-                allTrayIconsSw.Label.Tag = OptionsHelper.TranslationList["allTrayIconsSw"].ToString();
-                networkSw.Label.Tag = OptionsHelper.TranslationList["networkTip"].ToString();
-                smartScreenSw.Label.Tag = OptionsHelper.TranslationList["smartScreenTip"].ToString();
-                systemRestoreSw.Label.Tag = OptionsHelper.TranslationList["systemRestoreTip"].ToString();
-                reportingSw.Label.Tag = OptionsHelper.TranslationList["reportingTip"].ToString();
-                telemetryTasksSw.Label.Tag = OptionsHelper.TranslationList["telemetryTasksTip"].ToString();
-                defenderTelemetrySw.Label.Tag = OptionsHelper.TranslationList["defenderTelemetryTip"].ToString();
-                officeTelemetrySw.Label.Tag = OptionsHelper.TranslationList["officeTelemetryTip"].ToString();
-                printSw.Label.Tag = OptionsHelper.TranslationList["printTip"].ToString();
-                faxSw.Label.Tag = OptionsHelper.TranslationList["faxTip"].ToString();
-                mediaSharingSw.Label.Tag = OptionsHelper.TranslationList["mediaSharingTip"].ToString();
-                stickySw.Label.Tag = OptionsHelper.TranslationList["stickyTip"].ToString();
-                homegroupSw.Label.Tag = OptionsHelper.TranslationList["homegroupTip"].ToString();
-                superfetchSw.Label.Tag = OptionsHelper.TranslationList["superfetchTip"].ToString();
-                compatSw.Label.Tag = OptionsHelper.TranslationList["compatTip"].ToString();
-                disableOneDriveSw.Label.Tag = OptionsHelper.TranslationList["disableOneDriveTip"].ToString();
-                oldMixerSw.Label.Tag = OptionsHelper.TranslationList["oldMixerTip"].ToString();
-                oldExplorerSw.Label.Tag = OptionsHelper.TranslationList["oldExplorerTip"].ToString();
-                adsSw.Label.Tag = OptionsHelper.TranslationList["adsTip"].ToString();
-                uODSw.Label.Tag = OptionsHelper.TranslationList["uODTip"].ToString();
-                peopleSw.Label.Tag = OptionsHelper.TranslationList["peopleTip"].ToString();
-                longPathsSw.Label.Tag = OptionsHelper.TranslationList["longPathsTip"].ToString();
-                inkSw.Label.Tag = OptionsHelper.TranslationList["inkTip"].ToString();
-                spellSw.Label.Tag = OptionsHelper.TranslationList["spellTip"].ToString();
-                xboxSw.Label.Tag = OptionsHelper.TranslationList["xboxTip"].ToString();
-                autoUpdatesSw.Label.Tag = OptionsHelper.TranslationList["autoUpdatesTip"].ToString();
-                driversSw.Label.Tag = OptionsHelper.TranslationList["driversTip"].ToString();
-                telemetryServicesSw.Label.Tag = OptionsHelper.TranslationList["telemetryServicesTip"].ToString();
-                privacySw.Label.Tag = OptionsHelper.TranslationList["privacyTip"].ToString();
-                ccSw.Label.Tag = OptionsHelper.TranslationList["ccTip"].ToString();
-                cortanaSw.Label.Tag = OptionsHelper.TranslationList["cortanaTip"].ToString();
-                edgeAiSw.Label.Tag = OptionsHelper.TranslationList["edgeAiTip"].ToString();
-                edgeTelemetrySw.Label.Tag = OptionsHelper.TranslationList["edgeTelemetryTip"].ToString();
-                sensorSw.Label.Tag = OptionsHelper.TranslationList["sensorTip"].ToString();
-                castSw.Label.Tag = OptionsHelper.TranslationList["castTip"].ToString();
-                gameBarSw.Label.Tag = OptionsHelper.TranslationList["gameBarTip"].ToString();
-                insiderSw.Label.Tag = OptionsHelper.TranslationList["insiderTip"].ToString();
-                storeUpdatesSw.Label.Tag = OptionsHelper.TranslationList["storeUpdatesTip"].ToString();
-                tpmSw.Label.Tag = OptionsHelper.TranslationList["tpmTip"].ToString();
-                leftTaskbarSw.Label.Tag = OptionsHelper.TranslationList["leftTaskbarTip"].ToString();
-                snapAssistSw.Label.Tag = OptionsHelper.TranslationList["snapAssistTip"].ToString();
-                widgetsSw.Label.Tag = OptionsHelper.TranslationList["widgetsTip"].ToString();
-                chatSw.Label.Tag = OptionsHelper.TranslationList["chatTip"].ToString();
-                stickersSw.Label.Tag = OptionsHelper.TranslationList["stickersTip"].ToString();
-                classicContextSw.Label.Tag = OptionsHelper.TranslationList["classicContextTip"].ToString();
-                picUpdate.Tag = OptionsHelper.TranslationList["linkUpdate"].ToString() + "!";
-                picLab.Tag = OptionsHelper.TranslationList["lblLab"].ToString();
-                picRestartNeeded.Tag = OptionsHelper.TranslationList["restartAndApply"].ToString();
-                ffTelemetrySw.Label.Tag = OptionsHelper.TranslationList["ffTelemetryTip"].ToString();
-                vsSw.Label.Tag = OptionsHelper.TranslationList["vsTip"].ToString();
-                chromeTelemetrySw.Label.Tag = OptionsHelper.TranslationList["chromeTelemetryTip"].ToString();
-                gameModeSw.Label.Tag = OptionsHelper.TranslationList["gameModeTip"].ToString();
-                compactModeSw.Label.Tag = OptionsHelper.TranslationList["compactModeTip"].ToString();
-                hibernateSw.Label.Tag = OptionsHelper.TranslationList["hibernateTip"].ToString();
-                winSearchSw.Label.Tag = OptionsHelper.TranslationList["winSearchTip"].ToString();
-                smb1Sw.Label.Tag = OptionsHelper.TranslationList["smbTip"].ToString().Replace("{v}", "v1");
+                performanceSw.Label.Tag = T("performanceTip", string.Empty);
+                noMenuDelaySw.Label.Tag = T("noMenuDelaySw", string.Empty);
+                allTrayIconsSw.Label.Tag = T("allTrayIconsSw", string.Empty);
+                networkSw.Label.Tag = T("networkTip", string.Empty);
+                smartScreenSw.Label.Tag = T("smartScreenTip", string.Empty);
+                systemRestoreSw.Label.Tag = T("systemRestoreTip", string.Empty);
+                reportingSw.Label.Tag = T("reportingTip", string.Empty);
+                telemetryTasksSw.Label.Tag = T("telemetryTasksTip", string.Empty);
+                defenderTelemetrySw.Label.Tag = T("defenderTelemetryTip", string.Empty);
+                officeTelemetrySw.Label.Tag = T("officeTelemetryTip", string.Empty);
+                printSw.Label.Tag = T("printTip", string.Empty);
+                faxSw.Label.Tag = T("faxTip", string.Empty);
+                mediaSharingSw.Label.Tag = T("mediaSharingTip", string.Empty);
+                stickySw.Label.Tag = T("stickyTip", string.Empty);
+                homegroupSw.Label.Tag = T("homegroupTip", string.Empty);
+                superfetchSw.Label.Tag = T("superfetchTip", string.Empty);
+                compatSw.Label.Tag = T("compatTip", string.Empty);
+                disableOneDriveSw.Label.Tag = T("disableOneDriveTip", string.Empty);
+                oldMixerSw.Label.Tag = T("oldMixerTip", string.Empty);
+                oldExplorerSw.Label.Tag = T("oldExplorerTip", string.Empty);
+                adsSw.Label.Tag = T("adsTip", string.Empty);
+                uODSw.Label.Tag = T("uODTip", string.Empty);
+                peopleSw.Label.Tag = T("peopleTip", string.Empty);
+                longPathsSw.Label.Tag = T("longPathsTip", string.Empty);
+                inkSw.Label.Tag = T("inkTip", string.Empty);
+                spellSw.Label.Tag = T("spellTip", string.Empty);
+                xboxSw.Label.Tag = T("xboxTip", string.Empty);
+                autoUpdatesSw.Label.Tag = T("autoUpdatesTip", string.Empty);
+                driversSw.Label.Tag = T("driversTip", string.Empty);
+                telemetryServicesSw.Label.Tag = T("telemetryServicesTip", string.Empty);
+                privacySw.Label.Tag = T("privacyTip", string.Empty);
+                ccSw.Label.Tag = T("ccTip", string.Empty);
+                cortanaSw.Label.Tag = T("cortanaTip", string.Empty);
+                edgeAiSw.Label.Tag = T("edgeAiTip", string.Empty);
+                edgeTelemetrySw.Label.Tag = T("edgeTelemetryTip", string.Empty);
+                sensorSw.Label.Tag = T("sensorTip", string.Empty);
+                castSw.Label.Tag = T("castTip", string.Empty);
+                gameBarSw.Label.Tag = T("gameBarTip", string.Empty);
+                insiderSw.Label.Tag = T("insiderTip", string.Empty);
+                storeUpdatesSw.Label.Tag = T("storeUpdatesTip", string.Empty);
+                tpmSw.Label.Tag = T("tpmTip", string.Empty);
+                leftTaskbarSw.Label.Tag = T("leftTaskbarTip", string.Empty);
+                snapAssistSw.Label.Tag = T("snapAssistTip", string.Empty);
+                widgetsSw.Label.Tag = T("widgetsTip", string.Empty);
+                chatSw.Label.Tag = T("chatTip", string.Empty);
+                stickersSw.Label.Tag = T("stickersTip", string.Empty);
+                classicContextSw.Label.Tag = T("classicContextTip", string.Empty);
+                picUpdate.Tag = T("linkUpdate", "Update") + "!";
+                picLab.Tag = T("lblLab", string.Empty);
+                picRestartNeeded.Tag = T("restartAndApply", string.Empty);
+                ffTelemetrySw.Label.Tag = T("ffTelemetryTip", string.Empty);
+                vsSw.Label.Tag = T("vsTip", string.Empty);
+                chromeTelemetrySw.Label.Tag = T("chromeTelemetryTip", string.Empty);
+                gameModeSw.Label.Tag = T("gameModeTip", string.Empty);
+                compactModeSw.Label.Tag = T("compactModeTip", string.Empty);
+                hibernateSw.Label.Tag = T("hibernateTip", string.Empty);
+                winSearchSw.Label.Tag = T("winSearchTip", string.Empty);
+                smb1Sw.Label.Tag = T("smbTip", string.Empty).Replace("{v}", "v1");
                 smb2Sw.Label.Tag =
-                    OptionsHelper.TranslationList["smbTip"].ToString().Replace("{v}", "v2") +
+                    T("smbTip", string.Empty).Replace("{v}", "v2") +
                     Environment.NewLine + Environment.NewLine +
-                    OptionsHelper.TranslationList["smb2Warning"].ToString();
-                ntfsStampSw.Label.Tag = OptionsHelper.TranslationList["ntfsStampTip"].ToString();
-                nvidiaTelemetrySw.Label.Tag = OptionsHelper.TranslationList["nvidiaTelemetrySw"].ToString();
-                vbsSw.Label.Tag = OptionsHelper.TranslationList["vbsTip"].ToString();
-                hpetSw.Label.Tag = OptionsHelper.TranslationList["hpetSw"].ToString();
-                loginVerboseSw.Label.Tag = OptionsHelper.TranslationList["loginVerboseSw"].ToString();
-                classicPhotoViewerSw.Label.Tag = OptionsHelper.TranslationList["classicPhotoViewerSw"].ToString();
-                copilotSw.Label.Tag = OptionsHelper.TranslationList["copilotTip"].ToString();
-                hideWeatherSw.Label.Tag = OptionsHelper.TranslationList["hideWeatherSw"].ToString();
-                modernStandbySw.Label.Tag = OptionsHelper.TranslationList["modernStandbySw"].ToString();
-                hideSearchSw.Label.Tag = OptionsHelper.TranslationList["hideSearchSw"].ToString();
-                newsInterestsSw.Label.Tag = OptionsHelper.TranslationList["newsInterestsSw"].ToString();
-                enableUtcSw.Label.Tag = OptionsHelper.TranslationList["enableUtcSw"].ToString();
-                regBackupSw.Label.Tag = OptionsHelper.TranslationList["regBackupSw"].ToString();
+                    T("smb2Warning", string.Empty);
+                ntfsStampSw.Label.Tag = T("ntfsStampTip", string.Empty);
+                nvidiaTelemetrySw.Label.Tag = T("nvidiaTelemetrySw", string.Empty);
+                vbsSw.Label.Tag = T("vbsTip", string.Empty);
+                hpetSw.Label.Tag = T("hpetSw", string.Empty);
+                loginVerboseSw.Label.Tag = T("loginVerboseSw", string.Empty);
+                classicPhotoViewerSw.Label.Tag = T("classicPhotoViewerSw", string.Empty);
+                copilotSw.Label.Tag = T("copilotTip", string.Empty);
+                hideWeatherSw.Label.Tag = T("hideWeatherSw", string.Empty);
+                modernStandbySw.Label.Tag = T("modernStandbySw", string.Empty);
+                hideSearchSw.Label.Tag = T("hideSearchSw", string.Empty);
+                newsInterestsSw.Label.Tag = T("newsInterestsSw", string.Empty);
+                enableUtcSw.Label.Tag = T("enableUtcSw", string.Empty);
+                regBackupSw.Label.Tag = T("regBackupSw", string.Empty);
             }
             catch (Exception err)
             {
-                FluentMessageBox.Show(err.Message);
+                Logger.LogError("MainForm.TranslateTips", err.Message, err.StackTrace);
             }
         }
 
@@ -1409,21 +1403,41 @@ namespace Optimizer {
         {
             string[] customDns4 =
             {
-                txtDns4A.Text,
-                txtDns4B.Text
+                txtDns4A.Text.Trim(),
+                txtDns4B.Text.Trim()
             };
             string[] customDns6 =
             {
-                txtDns6A.Text,
-                txtDns6B.Text
+                txtDns6A.Text.Trim(),
+                txtDns6B.Text.Trim()
             };
 
-            if (Array.Exists(customDns4, x => string.IsNullOrEmpty(x)) || Array.Exists(customDns6, x => string.IsNullOrEmpty(x)))
+            bool hasV4 = !string.IsNullOrEmpty(customDns4[0]);
+            bool hasV6 = !string.IsNullOrEmpty(customDns6[0]);
+            if (!hasV4 && !hasV6) return;
+
+            if (hasV4 && (!IPAddress.TryParse(customDns4[0], out IPAddress ip4a) || ip4a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork))
             {
+                FluentMessageBox.Show("Invalid primary IPv4 DNS address.", "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!string.IsNullOrEmpty(customDns4[1]) && (!IPAddress.TryParse(customDns4[1], out IPAddress ip4b) || ip4b.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork))
+            {
+                FluentMessageBox.Show("Invalid alternate IPv4 DNS address.", "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (hasV6 && (!IPAddress.TryParse(customDns6[0], out IPAddress ip6a) || ip6a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6))
+            {
+                FluentMessageBox.Show("Invalid primary IPv6 DNS address.", "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!string.IsNullOrEmpty(customDns6[1]) && (!IPAddress.TryParse(customDns6[1], out IPAddress ip6b) || ip6b.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6))
+            {
+                FluentMessageBox.Show("Invalid alternate IPv6 DNS address.", "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            SetDNS(customDns4, customDns6);
+            SetDNS(hasV4 ? customDns4 : null, hasV6 ? customDns6 : null);
 
             txtDns4A.Text = string.Empty;
             txtDns4B.Text = string.Empty;
@@ -1485,124 +1499,51 @@ namespace Optimizer {
 
         private void LoadTranslation()
         {
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.EN)
+            _suppressLangChange = true;
+            try
             {
-                boxLang.Text = Constants.ENGLISH;
-                Translate(true);
-            }
-            else
-            {
-                Translate();
-            }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.EN)
+                {
+                    boxLang.Text = Constants.ENGLISH;
+                    picFlag.Image = Properties.Resources.united_kingdom;
+                    Translate(true);
+                }
+                else
+                {
+                    Translate();
+                }
 
-            // set default window size to fit content
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.RU)
-            {
-                boxLang.Text = Constants.RUSSIAN;
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.RU) { boxLang.Text = Constants.RUSSIAN; picFlag.Image = Properties.Resources.russia; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.TR) { boxLang.Text = Constants.TURKISH; picFlag.Image = Properties.Resources.turkey; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.EL) { boxLang.Text = Constants.HELLENIC; picFlag.Image = Properties.Resources.greece; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.DE) { boxLang.Text = Constants.GERMAN; picFlag.Image = Properties.Resources.germany; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.PT) { boxLang.Text = Constants.PORTUGUESE; picFlag.Image = Properties.Resources.brazil; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.FR) { boxLang.Text = Constants.FRENCH; picFlag.Image = Properties.Resources.france; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.ES) { boxLang.Text = Constants.SPANISH; picFlag.Image = Properties.Resources.spain; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.IT) { boxLang.Text = Constants.ITALIAN; picFlag.Image = Properties.Resources.italy; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.CN) { boxLang.Text = Constants.CHINESE; picFlag.Image = Properties.Resources.china; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.TW) { boxLang.Text = Constants.TAIWANESE; picFlag.Image = Properties.Resources.taiwan; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.CZ) { boxLang.Text = Constants.CZECH; picFlag.Image = Properties.Resources.czech; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.KO) { boxLang.Text = Constants.KOREAN; picFlag.Image = Properties.Resources.korea; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.PL) { boxLang.Text = Constants.POLISH; picFlag.Image = Properties.Resources.poland; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.AR) { boxLang.Text = Constants.ARABIC; picFlag.Image = Properties.Resources.egypt; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.KU) { boxLang.Text = Constants.KURDISH; picFlag.Image = Properties.Resources.kurdish; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.HU) { boxLang.Text = Constants.HUNGARIAN; picFlag.Image = Properties.Resources.hungary; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.RO) { boxLang.Text = Constants.ROMANIAN; picFlag.Image = Properties.Resources.romania; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.NL) { boxLang.Text = Constants.DUTCH; picFlag.Image = Properties.Resources.dutch; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.UA) { boxLang.Text = Constants.UKRAINIAN; picFlag.Image = Properties.Resources.ukraine; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.JA) { boxLang.Text = Constants.JAPANESE; picFlag.Image = Properties.Resources.japan; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.FA) { boxLang.Text = Constants.PERSIAN; picFlag.Image = Properties.Resources.iran; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.NE) { boxLang.Text = Constants.NEPALI; picFlag.Image = Properties.Resources.nepal; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.BG) { boxLang.Text = Constants.BULGARIAN; picFlag.Image = Properties.Resources.bulgaria; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.VN) { boxLang.Text = Constants.VIETNAMESE; picFlag.Image = Properties.Resources.vietnam; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.UR) { boxLang.Text = Constants.URDU; picFlag.Image = Properties.Resources.pakistan; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.ID) { boxLang.Text = Constants.INDONESIAN; picFlag.Image = Properties.Resources.indonesia; }
+                if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.HR) { boxLang.Text = Constants.CROATIAN; picFlag.Image = Properties.Resources.croatia; }
             }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.TR)
+            finally
             {
-                boxLang.Text = Constants.TURKISH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.EL)
-            {
-                boxLang.Text = Constants.HELLENIC;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.DE)
-            {
-                boxLang.Text = Constants.GERMAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.PT)
-            {
-                boxLang.Text = Constants.PORTUGUESE;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.FR)
-            {
-                boxLang.Text = Constants.FRENCH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.ES)
-            {
-                boxLang.Text = Constants.SPANISH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.IT)
-            {
-                boxLang.Text = Constants.ITALIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.CN)
-            {
-                boxLang.Text = Constants.CHINESE;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.TW)
-            {
-                boxLang.Text = Constants.TAIWANESE;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.CZ)
-            {
-                boxLang.Text = Constants.CZECH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.KO)
-            {
-                boxLang.Text = Constants.KOREAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.PL)
-            {
-                boxLang.Text = Constants.POLISH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.AR)
-            {
-                boxLang.Text = Constants.ARABIC;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.KU)
-            {
-                boxLang.Text = Constants.KURDISH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.HU)
-            {
-                boxLang.Text = Constants.HUNGARIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.RO)
-            {
-                boxLang.Text = Constants.ROMANIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.NL)
-            {
-                boxLang.Text = Constants.DUTCH;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.UA)
-            {
-                boxLang.Text = Constants.UKRAINIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.JA)
-            {
-                boxLang.Text = Constants.JAPANESE;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.FA)
-            {
-                boxLang.Text = Constants.PERSIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.NE)
-            {
-                boxLang.Text = Constants.NEPALI;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.BG)
-            {
-                boxLang.Text = Constants.BULGARIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.VN)
-            {
-                boxLang.Text = Constants.VIETNAMESE;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.UR)
-            {
-                boxLang.Text = Constants.URDU;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.ID)
-            {
-                boxLang.Text = Constants.INDONESIAN;
-            }
-            if (OptionsHelper.CurrentOptions.LanguageCode == LanguageCode.HR)
-            {
-                boxLang.Text = Constants.CROATIAN;
+                _suppressLangChange = false;
             }
         }
 
@@ -2199,71 +2140,69 @@ namespace Optimizer {
 
             if (Environment.Is64BitOperatingSystem)
             {
-                translationList["txtBitness"] = translationList["txtBitness"].Replace("{BITS}", translationList["c64"]);
+                translationList["txtBitness"] = T("txtBitness", "You are working with {BITS}").Replace("{BITS}", T("c64", "64-bit"));
             }
             else
             {
-                translationList["txtBitness"] = translationList["txtBitness"].Replace("{BITS}", translationList["c32"]);
+                translationList["txtBitness"] = T("txtBitness", "You are working with {BITS}").Replace("{BITS}", T("c32", "32-bit"));
             }
 
             TranslateTips();
-            //TranslateIndicium();
 
             if (!skipFull)
             {
-                _noNewVersionMessage = OptionsHelper.TranslationList["noNewVersion"];
-                _betaVersionMessage = OptionsHelper.TranslationList["betaVersion"];
-                _newVersionMessage = OptionsHelper.TranslationList["newVersion"];
-                _restartMessage = OptionsHelper.TranslationList["restartAndApply"];
-                _removeStartupItemsMessage = OptionsHelper.TranslationList["removeAllStartup"];
-                _removeHostsEntriesMessage = OptionsHelper.TranslationList["removeAllHosts"];
-                _removeDesktopItemsMessage = OptionsHelper.TranslationList["removeAllItems"];
-                _removeModernAppsMessage = OptionsHelper.TranslationList["removeModernApps"];
-                _errorModernAppsMessage = OptionsHelper.TranslationList["errorModernApps"];
-                _repairMessage = OptionsHelper.TranslationList["resetMessage"];
-                _uwpRestoreMessage = OptionsHelper.TranslationList["restoreUwpMessage"];
-                _reinforcePoliciesMessage = OptionsHelper.TranslationList["msgReinforce"];
-                _flushDNSMessage = OptionsHelper.TranslationList["flushDNSMessage"];
+                _noNewVersionMessage = T("noNewVersion", _noNewVersionMessage);
+                _betaVersionMessage = T("betaVersion", _betaVersionMessage);
+                _newVersionMessage = T("newVersion", _newVersionMessage);
+                _restartMessage = T("restartAndApply", _restartMessage);
+                _removeStartupItemsMessage = T("removeAllStartup", _removeStartupItemsMessage);
+                _removeHostsEntriesMessage = T("removeAllHosts", _removeHostsEntriesMessage);
+                _removeDesktopItemsMessage = T("removeAllItems", _removeDesktopItemsMessage);
+                _removeModernAppsMessage = T("removeModernApps", _removeModernAppsMessage);
+                _errorModernAppsMessage = T("errorModernApps", _errorModernAppsMessage);
+                _repairMessage = T("resetMessage", _repairMessage);
+                _uwpRestoreMessage = T("restoreUwpMessage", _uwpRestoreMessage);
+                _reinforcePoliciesMessage = T("msgReinforce", _reinforcePoliciesMessage);
+                _flushDNSMessage = T("flushDNSMessage", _flushDNSMessage);
 
-                _startupSortNames = new[] { translationList["startupItemName"], translationList["startupItemLocation"], translationList["startupItemType"] };
+                _startupSortNames = new[] { T("startupItemName", "Name"), T("startupItemLocation", "Location"), T("startupItemType", "Type") };
                 ApplyStartupSortNames();
-                chkStartupSelectAll.Text = translationList["chkSelectAllModernApps"];
-                StartupCard.LocateFileText = translationList["locateFileB"];
-                StartupCard.LocateKeyText = translationList["findInRegB"];
-                StartupCard.DeleteText = translationList["removeStartupItemB"];
+                chkStartupSelectAll.Text = T("chkSelectAllModernApps", chkStartupSelectAll.Text);
+                StartupCard.LocateFileText = T("locateFileB", StartupCard.LocateFileText);
+                StartupCard.LocateKeyText = T("findInRegB", StartupCard.LocateKeyText);
+                StartupCard.DeleteText = T("removeStartupItemB", StartupCard.DeleteText);
                 LayoutStartupTab();
-                RefreshModernTabStrings();
 
-                trayStartup.Text = translationList["trayStartup"];
-                trayCleaner.Text = translationList["trayCleaner"];
-                trayPinger.Text = translationList["trayPinger"];
-                trayHosts.Text = translationList["trayHosts"];
-                trayAD.Text = translationList["trayAD"];
-                trayUnlocker.Text = translationList["trayUnlocker"];
-                trayOptions.Text = translationList["trayOptions"];
-                trayRegistry.Text = translationList["trayRegistry"];
-                trayRestartExplorer.Text = translationList["trayRestartExplorer"];
-                trayExit.Text = translationList["trayExit"];
-                trayHW.Text = translationList["trayHW"];
+                trayStartup.Text = T("trayStartup", trayStartup.Text);
+                trayCleaner.Text = T("trayCleaner", trayCleaner.Text);
+                trayPinger.Text = T("trayPinger", trayPinger.Text);
+                trayHosts.Text = T("trayHosts", trayHosts.Text);
+                trayAD.Text = T("trayAD", trayAD.Text);
+                trayUnlocker.Text = T("trayUnlocker", trayUnlocker.Text);
+                trayOptions.Text = T("trayOptions", trayOptions.Text);
+                trayRegistry.Text = T("trayRegistry", trayRegistry.Text);
+                trayRestartExplorer.Text = T("trayRestartExplorer", trayRestartExplorer.Text);
+                trayExit.Text = T("trayExit", trayExit.Text);
+                trayHW.Text = T("trayHW", trayHW.Text);
 
-                toolHWCopy.Text = translationList["toolHWCopy"];
-                toolHWDuck.Text = translationList["toolHWDuck"];
-                toolHWGoogle.Text = translationList["toolHWGoogle"];
+                toolHWCopy.Text = T("toolHWCopy", toolHWCopy.Text);
+                toolHWDuck.Text = T("toolHWDuck", toolHWDuck.Text);
+                toolHWGoogle.Text = T("toolHWGoogle", toolHWGoogle.Text);
 
-                label14s.Text = translationList["subSystem"];
-                label14.Text = translationList["subSystem"];
-                label4a.Text = translationList["appsTab"];
-                label13.Text = translationList["subPrivacy"];
-                label16.Text = translationList["subPrivacy"];
-                label17.Text = translationList["subGaming"];
-                label18.Text = translationList["subTouch"];
-                label19.Text = translationList["subTaskbar"];
-                label20.Text = translationList["subExtras"];
+                label14s.Text = T("subSystem", label14s.Text);
+                label14.Text = T("subSystem", label14.Text);
+                label4a.Text = T("appsTab", label4a.Text);
+                label13.Text = T("subPrivacy", label13.Text);
+                label16.Text = T("subPrivacy", label16.Text);
+                label17.Text = T("subGaming", label17.Text);
+                label18.Text = T("subTouch", label18.Text);
+                label19.Text = T("subTaskbar", label19.Text);
+                label20.Text = T("subExtras", label20.Text);
 
                 Control element;
                 foreach (var x in translationList)
                 {
-                    if (x.Key == null || x.Key == string.Empty) continue;
+                    if (string.IsNullOrEmpty(x.Key)) continue;
                     element = this.Controls.Find(x.Key, true).FirstOrDefault();
 
                     if (element == null) continue;
@@ -2278,6 +2217,7 @@ namespace Optimizer {
                 }
             }
 
+            RefreshModernTabStrings();
             txtVersion.Text = txtVersion.Text.Replace("{VN}", Program.GetCurrentVersionTostring());
         }
 
@@ -2650,6 +2590,7 @@ namespace Optimizer {
             sidebarNav.SetGlyph(pingerTab, SidebarNav.Glyph.Pulse);
             sidebarNav.SetGlyph(hostsEditorTab, SidebarNav.Glyph.Globe);
             sidebarNav.SetGlyph(registryFixerTab, SidebarNav.Glyph.Wrench);
+            sidebarNav.SetGlyph(diagnosticsTab, SidebarNav.Glyph.AutoRepair);
             sidebarNav.SetGlyph(indiciumTab, SidebarNav.Glyph.Chip);
             sidebarNav.SetGlyph(integratorTab, SidebarNav.Glyph.Puzzle);
             sidebarNav.SetGlyph(optionsTab, SidebarNav.Glyph.Options);
@@ -5201,17 +5142,15 @@ namespace Optimizer {
 
         private string ParseChangelog()
         {
-            WebClient client = new WebClient
-            {
-                Encoding = Encoding.UTF8
-            };
-
             List<string> changelogText = new List<string>();
 
             try
             {
-                changelogText = client.DownloadString(_changelogRawLink).Trim().Split(
-                    new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None).ToList();
+                using (WebClient client = new WebClient { Encoding = Encoding.UTF8 })
+                {
+                    changelogText = client.DownloadString(_changelogRawLink).Trim().Split(
+                        new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None).ToList();
+                }
             }
             catch (Exception ex)
             {
@@ -5222,7 +5161,7 @@ namespace Optimizer {
 
             if (changelogText.Count == 0) return string.Empty;
 
-            int markVersion = 0;
+            int markVersion = -1;
             for (int d = 0; d < changelogText.Count; d++)
             {
                 if (changelogText[d].Contains($"## [{Program.GetCurrentVersionTostring()}]"))
@@ -5230,10 +5169,12 @@ namespace Optimizer {
                     markVersion = d;
                     break;
                 }
-                else continue;
             }
 
-            changelogText.RemoveRange(markVersion, changelogText.Count - markVersion);
+            if (markVersion > 0)
+            {
+                changelogText.RemoveRange(markVersion, changelogText.Count - markVersion);
+            }
 
             if (changelogText.Count <= 0)
             {
@@ -5246,6 +5187,7 @@ namespace Optimizer {
 
         private void boxLang_SelectedIndexChanged(object sender, EventArgs e)
         {
+            if (_suppressLangChange) return;
             if (boxLang.Text == Constants.ENGLISH)
             {
                 picFlag.Image = Properties.Resources.united_kingdom;
@@ -5383,7 +5325,7 @@ namespace Optimizer {
             }
             else if (boxLang.Text == Constants.CROATIAN)
             {
-                picFlag.Image = Properties.Resources.indonesia;
+                picFlag.Image = Properties.Resources.croatia;
                 OptionsHelper.CurrentOptions.LanguageCode = LanguageCode.HR;
             }
 

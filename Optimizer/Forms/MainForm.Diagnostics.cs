@@ -1,0 +1,723 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Optimizer {
+    public sealed partial class MainForm {
+        enum DiagViewMode { All, Critical, AutoFixable, Fixed, RuntimeLog }
+
+        TabPage diagnosticsTab;
+        ToolStripMenuItem trayDiagnostics;
+        CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
+        StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
+        FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
+        FluentButton _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterRuntime, _diagToggleSelect;
+        TextBox _diagSearch;
+        BusyBar _diagBusy;
+        FaultList _diagFaultList;
+        MoonList _diagRuntimeList;
+
+        DiagnosticReport _diagLastReport;
+        readonly List<FaultFinding> _diagAllFindings = new List<FaultFinding>();
+        CancellationTokenSource _diagCts;
+        DiagViewMode _diagMode = DiagViewMode.All;
+        bool _diagBusyFlag, _diagLayingOut;
+        System.Windows.Forms.Timer _diagMetricsTimer;
+
+        void InitDiagnosticsUi()
+        {
+            diagnosticsTab = new TabPage
+            {
+                Name = "diagnosticsTab",
+                BackColor = cleanerTab.BackColor,
+                ForeColor = cleanerTab.ForeColor,
+                Padding = cleanerTab.Padding,
+                UseVisualStyleBackColor = false,
+                AutoScroll = true,
+                Text = T("diagTab", "Auto-Repair")
+            };
+            diagnosticsTab.SuspendLayout();
+
+            Font btnFont = Typography.Get(9.5f, Typography.Weight.Regular);
+
+            // Summary StatTiles
+            _diagScoreTile = new StatTile { Caption = "Health Score", Value = "—", ValueTone = LabelTone.Accent };
+            _diagFoundTile = new StatTile { Caption = "Active Faults", Value = "0", ValueTone = LabelTone.Primary };
+            _diagFixedTile = new StatTile { Caption = "Auto-Fixed", Value = "0", ValueTone = LabelTone.Success };
+            _diagSelfHealTile = new StatTile { Caption = "Runtime Self-Heals", Value = SelfHealingEngine.TotalAutoHeals.ToString(CultureInfo.InvariantCulture), ValueTone = LabelTone.Accent };
+            diagnosticsTab.Controls.AddRange(new Control[] { _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile });
+
+            // Action & Controls Card
+            _diagActionCard = NewCard(diagnosticsTab);
+            _diagActionCap = NewLabel(_diagActionCard, 11f, Typography.Weight.Semibold, LabelTone.Primary);
+            _diagStatus = NewLabel(_diagActionCard, 9.5f, Typography.Weight.Regular, LabelTone.Secondary);
+            _diagStatus.AutoEllipsis = true;
+            _diagBusy = new BusyBar();
+            _diagScanBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont };
+            _diagAutoFixBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont, Enabled = false };
+            _diagFixSelectedBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
+            _diagRollbackBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
+            _diagExportBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn });
+
+            // Findings / Runtime Log Card
+            _diagListCard = NewCard(diagnosticsTab);
+            _diagListCap = NewLabel(_diagListCard, 11f, Typography.Weight.Semibold, LabelTone.Primary);
+            _diagCount = NewLabel(_diagListCard, 9f, Typography.Weight.Regular, LabelTone.Secondary);
+            _diagCount.TextAlign = ContentAlignment.MiddleRight;
+            _diagFilterAll = NewLink(_diagListCard);
+            _diagFilterCrit = NewLink(_diagListCard);
+            _diagFilterAuto = NewLink(_diagListCard);
+            _diagFilterFixed = NewLink(_diagListCard);
+            _diagFilterRuntime = NewLink(_diagListCard);
+            _diagToggleSelect = NewLink(_diagListCard);
+            _diagSearch = new TextBox { Font = Typography.Get(10f, Typography.Weight.Regular) };
+            _diagMetricsLbl = NewLabel(_diagListCard, 9f, Typography.Weight.Regular, LabelTone.Secondary);
+            _diagMetricsLbl.Visible = false;
+            _diagClearRuntimeBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Visible = false };
+            _diagFaultList = new FaultList();
+            _diagRuntimeList = new MoonList { IntegralHeight = false, Font = Typography.Get(9.5f, Typography.Weight.Regular), Visible = false };
+            _diagListCard.Controls.AddRange(new Control[] { _diagSearch, _diagClearRuntimeBtn, _diagFaultList, _diagRuntimeList });
+
+            // Detail Inspector Card
+            _diagDetailCard = NewCard(diagnosticsTab);
+            _diagDetailCap = NewLabel(_diagDetailCard, 10.5f, Typography.Weight.Semibold, LabelTone.Primary);
+            _diagDetailBody = NewLabel(_diagDetailCard, 9.5f, Typography.Weight.Regular, LabelTone.Secondary);
+            _diagFixSingleBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont, Enabled = false };
+            _diagDetailCard.Controls.Add(_diagFixSingleBtn);
+
+            // Wire events
+            _diagScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync();
+            _diagAutoFixBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync();
+            _diagFixSelectedBtn.Click += async (s, e) => await RunFixSelectedAsync();
+            _diagFixSingleBtn.Click += async (s, e) => await RunFixSingleAsync();
+            _diagRollbackBtn.Click += (s, e) => RunRollbackLastFix();
+            _diagExportBtn.Click += (s, e) => ExportDiagnosticsReport();
+            _diagClearRuntimeBtn.Click += (s, e) => { SelfHealingEngine.ClearIncidents(); RefreshDiagnosticsRuntimeList(); UpdateDiagnosticsStats(); };
+
+            _diagFilterAll.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.All);
+            _diagFilterCrit.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Critical);
+            _diagFilterAuto.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.AutoFixable);
+            _diagFilterFixed.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fixed);
+            _diagFilterRuntime.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.RuntimeLog);
+            _diagToggleSelect.LinkClicked += (s, e) =>
+            {
+                bool anyUnchecked = _diagFaultList.Items.Any(i => i.CanAutoFix && !i.Selected);
+                _diagFaultList.SetAllChecked(anyUnchecked);
+            };
+
+            _diagSearch.TextChanged += (s, e) => ApplyDiagnosticsFilter();
+            _diagFaultList.SelectionChanged += (s, e) => UpdateDiagnosticsDetail();
+            _diagFaultList.CheckedChanged += (s, e) => UpdateDiagnosticsButtons();
+            _diagFaultList.ItemActivated += async (s, f) => { if (f != null && f.CanAutoFix && !_diagBusyFlag) await RunFixSingleAsync(); };
+
+            SelfHealingEngine.HealthChanged += OnSelfHealingHealthChanged;
+
+            _diagMetricsTimer = new System.Windows.Forms.Timer { Interval = 4000 };
+            _diagMetricsTimer.Tick += (s, e) => { if (diagnosticsTab.Visible && _diagMode == DiagViewMode.RuntimeLog) UpdateProcessMetricsLabel(); };
+            _diagMetricsTimer.Start();
+
+            // Insert tab right after Registry Fixer (or before Options)
+            int at = tabCollection.TabPages.IndexOf(registryFixerTab);
+            if (at < 0) at = tabCollection.TabPages.Count - 2;
+            List<TabPage> tail = new List<TabPage>();
+            if (at >= 0)
+            {
+                for (int i = tabCollection.TabPages.Count - 1; i > at; i--)
+                {
+                    tail.Insert(0, tabCollection.TabPages[i]);
+                    tabCollection.TabPages.RemoveAt(i);
+                }
+            }
+            tabCollection.TabPages.Add(diagnosticsTab);
+            foreach (TabPage page in tail) tabCollection.TabPages.Add(page);
+
+            // Add tray shortcut
+            trayDiagnostics = new ToolStripMenuItem
+            {
+                Name = "trayDiagnostics",
+                Text = T("diagTab", "Auto-Repair"),
+                Font = trayRegistry.Font,
+                ForeColor = trayRegistry.ForeColor,
+                Size = trayRegistry.Size,
+                Tag = SidebarNav.Glyph.AutoRepair,
+                ShowShortcutKeys = true
+            };
+            trayDiagnostics.Click += (s, e) =>
+            {
+                if (tabCollection.TabPages.Contains(diagnosticsTab)) tabCollection.SelectedTab = diagnosticsTab;
+                RestoreWindow();
+            };
+            int trayIdx = launcherMenu.Items.IndexOf(trayRegistry);
+            if (trayIdx >= 0) launcherMenu.Items.Insert(trayIdx + 1, trayDiagnostics);
+            else launcherMenu.Items.Insert(0, trayDiagnostics);
+
+            FormClosed += (s, e) =>
+            {
+                SelfHealingEngine.HealthChanged -= OnSelfHealingHealthChanged;
+                if (_diagCts != null) { _diagCts.Cancel(); _diagCts.Dispose(); _diagCts = null; }
+                if (_diagMetricsTimer != null) { _diagMetricsTimer.Stop(); _diagMetricsTimer.Dispose(); _diagMetricsTimer = null; }
+                SelfHealingEngine.Shutdown();
+            };
+
+            diagnosticsTab.ResumeLayout(false);
+            diagnosticsTab.Layout += (s, e) => LayoutDiagnosticsTab();
+            UpdateDiagnosticsButtons();
+            UpdateDiagnosticsDetail();
+        }
+
+        void OnSelfHealingHealthChanged(object sender, EventArgs e)
+        {
+            UI(() =>
+            {
+                UpdateDiagnosticsStats();
+                if (_diagMode == DiagViewMode.RuntimeLog) RefreshDiagnosticsRuntimeList();
+            });
+        }
+
+        void RefreshDiagnosticsStrings()
+        {
+            if (diagnosticsTab == null) return;
+            diagnosticsTab.Text = T("diagTab", "Auto-Repair");
+            if (trayDiagnostics != null) trayDiagnostics.Text = diagnosticsTab.Text;
+
+            _diagScoreTile.Caption = T("diagHealthScore", "Health Score");
+            _diagFoundTile.Caption = T("diagActiveFaults", "Active Faults");
+            _diagFixedTile.Caption = T("diagAutoFixed", "Auto-Fixed");
+            _diagSelfHealTile.Caption = T("diagSelfHeals", "Runtime Self-Heals");
+
+            _diagActionCap.Text = T("diagEngineCap", "Failure Detection & Automatic Bug-Fixing Engine");
+            if (!_diagBusyFlag && _diagLastReport == null)
+            {
+                _diagStatus.Text = T("diagIdleStatus", "Run a deep system scan to detect Windows & Optimizer faults and repair them automatically with rollback checkpoints.");
+            }
+            _diagScanBtn.Text = _diagBusyFlag ? T("diagCancel", "Cancel") : T("diagScanNow", "Scan System");
+            _diagAutoFixBtn.Text = T("diagAutoFixAll", "Auto-Fix Safe Issues");
+            _diagFixSelectedBtn.Text = T("diagFixSelected", "Fix Selected");
+            _diagRollbackBtn.Text = T("diagRollback", "Rollback Last Fix");
+            _diagExportBtn.Text = T("diagExport", "Export Report");
+            _diagFixSingleBtn.Text = T("diagFixThis", "Fix This Issue");
+            _diagClearRuntimeBtn.Text = T("diagClearHistory", "Clear History");
+
+            _diagListCap.Text = _diagMode == DiagViewMode.RuntimeLog
+                ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
+                : T("diagFindingsCap", "Detected System & Application Faults");
+            _diagFilterAll.Text = T("diagFilterAll", "All");
+            _diagFilterCrit.Text = T("diagFilterCritical", "Critical");
+            _diagFilterAuto.Text = T("diagFilterAutoFix", "Auto-Fixable");
+            _diagFilterFixed.Text = T("diagFilterFixed", "Fixed");
+            _diagFilterRuntime.Text = T("diagFilterRuntime", "Runtime Self-Healing");
+            _diagToggleSelect.Text = T("diagSelectAll", "Toggle selection");
+
+            SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
+            _diagFaultList.EmptyText = _diagLastReport == null
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 18 deep failure-detection probes across Windows and Optimizer.")
+                : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
+
+            _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
+            UpdateDiagnosticsDetail();
+            LayoutDiagnosticsTab();
+        }
+
+        void SetDiagViewMode(DiagViewMode mode)
+        {
+            _diagMode = mode;
+            bool runtime = mode == DiagViewMode.RuntimeLog;
+            _diagFaultList.Visible = !runtime;
+            _diagToggleSelect.Visible = !runtime;
+            _diagSearch.Visible = !runtime;
+            _diagRuntimeList.Visible = runtime;
+            _diagMetricsLbl.Visible = runtime;
+            _diagClearRuntimeBtn.Visible = runtime;
+
+            _diagListCap.Text = runtime
+                ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
+                : T("diagFindingsCap", "Detected System & Application Faults");
+
+            if (runtime)
+            {
+                RefreshDiagnosticsRuntimeList();
+                UpdateProcessMetricsLabel();
+            }
+            else
+            {
+                ApplyDiagnosticsFilter();
+            }
+            LayoutDiagnosticsTab();
+        }
+
+        void UpdateProcessMetricsLabel()
+        {
+            long memMb;
+            uint gdi, user;
+            int threads;
+            SelfHealingEngine.GetProcessHealthMetrics(out memMb, out gdi, out user, out threads);
+            string wd = SelfHealingEngine.WatchdogEnabled ? T("diagOn", "Active") : T("diagOff", "Off");
+            _diagMetricsLbl.Text = string.Format("Watchdog: {0}  |  RAM: {1} MB  |  GDI Handles: {2}  |  USER Handles: {3}  |  Threads: {4}",
+                wd, memMb, gdi, user, threads);
+        }
+
+        void RefreshDiagnosticsRuntimeList()
+        {
+            if (_diagRuntimeList == null) return;
+            List<RuntimeIncident> incidents = SelfHealingEngine.GetIncidentsSnapshot();
+            _diagRuntimeList.BeginUpdate();
+            _diagRuntimeList.Items.Clear();
+            if (incidents.Count == 0)
+            {
+                _diagRuntimeList.Items.Add(T("diagNoRuntimeIncidents", "No runtime faults recorded. The Self-Healing Engine is actively protecting Optimizer."));
+            }
+            else
+            {
+                foreach (RuntimeIncident inc in incidents)
+                {
+                    string statusTag = inc.AutoHealed ? "[SELF-HEALED]" : "[LOGGED]";
+                    string line = string.Format("{0} {1:HH:mm:ss} ({2}x) {3}: {4}{5}",
+                        statusTag,
+                        inc.LastSeen,
+                        inc.OccurrenceCount,
+                        inc.Source,
+                        inc.Message,
+                        string.IsNullOrEmpty(inc.RemediationSummary) ? string.Empty : "  ->  " + inc.RemediationSummary);
+                    _diagRuntimeList.Items.Add(line);
+                }
+            }
+            _diagRuntimeList.EndUpdate();
+            _diagCount.Text = string.Format(T("diagIncidentCount", "{0} incident(s)"), incidents.Count);
+        }
+
+        async Task RunDiagnosticsScanAsync()
+        {
+            if (_diagBusyFlag)
+            {
+                if (_diagCts != null) _diagCts.Cancel();
+                return;
+            }
+
+            SetDiagBusy(true, T("diagScanningStart", "Initializing 18 diagnostic probes..."));
+            if (_diagMode == DiagViewMode.RuntimeLog) SetDiagViewMode(DiagViewMode.All);
+
+            _diagCts = new CancellationTokenSource();
+            var progress = new Progress<DiagnosticProgress>(p =>
+            {
+                _diagStatus.Text = p.StatusMessage;
+            });
+
+            try
+            {
+                DiagnosticReport report = await FaultDetectionEngine.ScanAllAsync(progress, _diagCts.Token);
+                _diagLastReport = report;
+                _diagAllFindings.Clear();
+                _diagAllFindings.AddRange(report.Findings);
+
+                ApplyDiagnosticsFilter();
+                UpdateDiagnosticsStats();
+                _diagStatus.Text = string.Format(
+                    T("diagScanComplete", "Scan completed in {0:0.0}s — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable)."),
+                    report.ScanDurationMs / 1000.0,
+                    report.HealthScore,
+                    report.Findings.Count,
+                    report.Findings.Count(f => f.IsSafeAutoFix));
+            }
+            catch (OperationCanceledException)
+            {
+                _diagStatus.Text = T("diagScanCancelled", "Diagnostic scan cancelled.");
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("MainForm.RunDiagnosticsScanAsync", ex.Message, ex.StackTrace);
+                _diagStatus.Text = "Scan error: " + ex.Message;
+            }
+            finally
+            {
+                if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                SetDiagBusy(false);
+            }
+        }
+
+        async Task RunAutoFixAllSafeAsync()
+        {
+            if (_diagBusyFlag) return;
+            int safeCount = _diagAllFindings.Count(f => f.IsSafeAutoFix);
+            if (safeCount == 0) return;
+
+            SetDiagBusy(true, T("diagAutoFixing", "Running automatic bug-fixing engine on safe issues..."));
+            _diagCts = new CancellationTokenSource();
+            var progress = new Progress<DiagnosticProgress>(p => { _diagStatus.Text = p.StatusMessage; });
+
+            try
+            {
+                int fixedCount = await FaultDetectionEngine.AutoFixAllSafeAsync(_diagAllFindings, progress, _diagCts.Token);
+                _diagLastReport = FaultDetectionEngine.BuildReport(_diagAllFindings, _diagLastReport != null ? _diagLastReport.ScanDurationMs : 0);
+                ApplyDiagnosticsFilter();
+                UpdateDiagnosticsStats();
+                if (_diagAllFindings.Any(f => f.Status == FaultStatus.Fixed && f.RequiresRestart)) ShowRestartNeeded();
+
+                _diagStatus.Text = string.Format(
+                    T("diagAutoFixDone", "Auto-Repair complete: {0} of {1} safe issue(s) fixed. New Health Score: {2}/100."),
+                    fixedCount, safeCount, _diagLastReport.HealthScore);
+            }
+            finally
+            {
+                if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                SetDiagBusy(false);
+            }
+        }
+
+        async Task RunFixSelectedAsync()
+        {
+            if (_diagBusyFlag) return;
+            List<FaultFinding> targets = _diagAllFindings.Where(f => f.Selected && f.CanAutoFix).ToList();
+            if (targets.Count == 0) return;
+
+            SetDiagBusy(true, string.Format(T("diagFixingSelected", "Repairing {0} selected issue(s)..."), targets.Count));
+            _diagCts = new CancellationTokenSource();
+
+            try
+            {
+                int ok = 0;
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    if (_diagCts.Token.IsCancellationRequested) break;
+                    _diagStatus.Text = string.Format("Fixing ({0}/{1}): {2}", i + 1, targets.Count, targets[i].Title);
+                    FixOutcome outcome = await FaultDetectionEngine.FixFindingAsync(targets[i], _diagCts.Token);
+                    if (outcome.Succeeded) ok++;
+                    if (outcome.RequiresRestart) ShowRestartNeeded();
+                    _diagFaultList.Invalidate();
+                    UpdateDiagnosticsDetail();
+                }
+
+                _diagLastReport = FaultDetectionEngine.BuildReport(_diagAllFindings, _diagLastReport != null ? _diagLastReport.ScanDurationMs : 0);
+                ApplyDiagnosticsFilter();
+                UpdateDiagnosticsStats();
+                _diagStatus.Text = string.Format(T("diagSelectedDone", "Repaired {0} of {1} selected issue(s). Health Score: {2}/100."), ok, targets.Count, _diagLastReport.HealthScore);
+            }
+            finally
+            {
+                if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                SetDiagBusy(false);
+            }
+        }
+
+        async Task RunFixSingleAsync()
+        {
+            FaultFinding target = _diagFaultList.SelectedFinding;
+            if (_diagBusyFlag || target == null || !target.CanAutoFix) return;
+
+            SetDiagBusy(true, "Fixing: " + target.Title);
+            _diagCts = new CancellationTokenSource();
+            try
+            {
+                FixOutcome outcome = await FaultDetectionEngine.FixFindingAsync(target, _diagCts.Token);
+                if (outcome.RequiresRestart) ShowRestartNeeded();
+                _diagLastReport = FaultDetectionEngine.BuildReport(_diagAllFindings, _diagLastReport != null ? _diagLastReport.ScanDurationMs : 0);
+                ApplyDiagnosticsFilter();
+                UpdateDiagnosticsStats();
+                _diagStatus.Text = outcome.Succeeded
+                    ? "Fixed: " + outcome.Summary
+                    : "Fix failed: " + outcome.Summary;
+            }
+            finally
+            {
+                if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                SetDiagBusy(false);
+            }
+        }
+
+        void RunRollbackLastFix()
+        {
+            if (_diagBusyFlag) return;
+            RollbackSnapshot latest = RollbackManager.GetLatestRestorableSnapshot();
+            if (latest == null)
+            {
+                FluentMessageBox.Show(T("diagNoRollback", "No restorable repair checkpoint is available."), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string prompt = string.Format(T("diagConfirmRollback", "Restore the last automatic repair checkpoint?\n\n{0} ({1:yyyy-MM-dd HH:mm:ss})"), latest.Description, latest.CreatedAt);
+            if (FluentMessageBox.Show(prompt, "Optimizer", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            FixOutcome outcome = RollbackManager.RestoreSnapshot(latest.Id);
+            _diagStatus.Text = outcome.Summary;
+            UpdateDiagnosticsButtons();
+            FluentMessageBox.Show(outcome.Summary, "Optimizer", MessageBoxButtons.OK, outcome.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
+        void ExportDiagnosticsReport()
+        {
+            if (_diagLastReport == null) return;
+            using (SaveFileDialog sfd = new SaveFileDialog())
+            {
+                sfd.Title = T("diagExport", "Export Report");
+                sfd.Filter = "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json";
+                sfd.FileName = "Optimizer-DiagnosticReport-" + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".md";
+                if (sfd.ShowDialog() != DialogResult.OK) return;
+
+                try
+                {
+                    FaultDetectionEngine.ExportReport(_diagLastReport, sfd.FileName);
+                    _diagStatus.Text = string.Format(T("diagExported", "Diagnostic report exported to {0}"), Path.GetFileName(sfd.FileName));
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("MainForm.ExportDiagnosticsReport", ex.Message, ex.StackTrace);
+                    FluentMessageBox.Show(ex.Message, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        void SetDiagBusy(bool busy, string status = null)
+        {
+            _diagBusyFlag = busy;
+            _diagBusy.Running = busy;
+            if (status != null) _diagStatus.Text = status;
+            _diagScanBtn.Text = busy ? T("diagCancel", "Cancel") : T("diagScanNow", "Scan System");
+            UpdateDiagnosticsButtons();
+            LayoutDiagnosticsTab();
+        }
+
+        void ApplyDiagnosticsFilter()
+        {
+            string keepId = _diagFaultList.SelectedFinding != null ? _diagFaultList.SelectedFinding.Id : null;
+            string q = (_diagSearch.Text ?? string.Empty).Trim();
+
+            IEnumerable<FaultFinding> seq = _diagAllFindings;
+            switch (_diagMode)
+            {
+                case DiagViewMode.Critical:
+                    seq = seq.Where(f => f.Severity == FaultSeverity.Critical && f.Status != FaultStatus.Fixed);
+                    break;
+                case DiagViewMode.AutoFixable:
+                    seq = seq.Where(f => f.IsSafeAutoFix);
+                    break;
+                case DiagViewMode.Fixed:
+                    seq = seq.Where(f => f.Status == FaultStatus.Fixed);
+                    break;
+            }
+
+            if (q.Length > 0)
+            {
+                seq = seq.Where(f =>
+                    (f.Title != null && f.Title.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (f.RootCause != null && f.RootCause.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (f.RuleId != null && f.RuleId.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (f.Evidence != null && f.Evidence.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0));
+            }
+
+            List<FaultFinding> filtered = seq.ToList();
+            _diagFaultList.EmptyText = _diagLastReport == null
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 18 deep failure-detection probes across Windows and Optimizer.")
+                : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
+            _diagFaultList.SetItems(filtered, keepId);
+            _diagCount.Text = string.Format(T("diagShowingCount", "{0} of {1} finding(s)"), filtered.Count, _diagAllFindings.Count);
+            UpdateDiagnosticsButtons();
+            UpdateDiagnosticsDetail();
+        }
+
+        void UpdateDiagnosticsStats()
+        {
+            int score = _diagLastReport != null ? FaultDetectionEngine.CalculateHealthScore(_diagAllFindings) : -1;
+            int active = _diagAllFindings.Count(f => f.Status != FaultStatus.Fixed && f.Status != FaultStatus.Ignored);
+            int fixedCount = _diagAllFindings.Count(f => f.Status == FaultStatus.Fixed);
+
+            _diagScoreTile.Value = score < 0 ? "—" : (score.ToString(CultureInfo.InvariantCulture) + "/100");
+            _diagScoreTile.ValueTone = score < 0 ? LabelTone.Accent : (score >= 85 ? LabelTone.Success : (score >= 60 ? LabelTone.Accent : LabelTone.Danger));
+            _diagFoundTile.Value = active.ToString(CultureInfo.InvariantCulture);
+            _diagFoundTile.ValueTone = active == 0 ? LabelTone.Success : (_diagAllFindings.Any(f => f.Severity == FaultSeverity.Critical && f.Status != FaultStatus.Fixed) ? LabelTone.Danger : LabelTone.Primary);
+            _diagFixedTile.Value = fixedCount.ToString(CultureInfo.InvariantCulture);
+            _diagSelfHealTile.Value = SelfHealingEngine.TotalAutoHeals.ToString(CultureInfo.InvariantCulture);
+        }
+
+        void UpdateDiagnosticsButtons()
+        {
+            bool idle = !_diagBusyFlag;
+            _diagAutoFixBtn.Enabled = idle && _diagAllFindings.Any(f => f.IsSafeAutoFix);
+            _diagFixSelectedBtn.Enabled = idle && _diagAllFindings.Any(f => f.Selected && f.CanAutoFix);
+            _diagExportBtn.Enabled = idle && _diagLastReport != null;
+            _diagRollbackBtn.Enabled = idle && RollbackManager.GetLatestRestorableSnapshot() != null;
+            FaultFinding sel = _diagFaultList != null ? _diagFaultList.SelectedFinding : null;
+            _diagFixSingleBtn.Enabled = idle && sel != null && sel.CanAutoFix;
+        }
+
+        void UpdateDiagnosticsDetail()
+        {
+            if (_diagDetailBody == null) return;
+            FaultFinding f = _diagFaultList.SelectedFinding;
+            if (f == null)
+            {
+                _diagDetailBody.Text = T("diagSelectPrompt", "Select a detected fault above to inspect its root cause, technical evidence, and automated remediation plan.");
+                _diagFixSingleBtn.Enabled = false;
+                LayoutDiagnosticsTab();
+                return;
+            }
+
+            List<string> lines = new List<string>
+            {
+                f.Title + "  [" + f.RuleId + "]",
+                T("diagLblDescription", "Description: ") + f.Description,
+                T("diagLblRootCause", "Root Cause: ") + f.RootCause
+            };
+            if (!string.IsNullOrWhiteSpace(f.Evidence))
+                lines.Add(T("diagLblEvidence", "Evidence: ") + f.Evidence);
+            lines.Add(T("diagLblRemediation", "Automated Fix: ") + f.RecommendedAction);
+            if (!string.IsNullOrWhiteSpace(f.FixResultMessage))
+                lines.Add(T("diagLblOutcome", "Outcome: ") + f.FixResultMessage + (string.IsNullOrEmpty(f.RollbackId) ? string.Empty : "  (Checkpoint: " + f.RollbackId + ")"));
+
+            _diagDetailBody.Text = string.Join(Environment.NewLine, lines);
+            _diagFixSingleBtn.Enabled = !_diagBusyFlag && f.CanAutoFix;
+            LayoutDiagnosticsTab();
+        }
+
+        void LayoutDiagnosticsTab()
+        {
+            if (_diagLayingOut || _diagDetailCard == null) return;
+            Size area = diagnosticsTab.ClientSize;
+            if (area.Width <= 0 || area.Height <= 0) return;
+            _diagLayingOut = true;
+            diagnosticsTab.SuspendLayout();
+            try
+            {
+                int margin = Draw.SI(16), gap = Draw.SI(12);
+                int innerW = Math.Max(Draw.SI(320), area.Width - margin * 2);
+                int y = margin + diagnosticsTab.AutoScrollPosition.Y;
+
+                // 4 StatTiles across
+                int tileGap = Draw.SI(10);
+                int cols = innerW >= Draw.SI(680) ? 4 : 2;
+                int tileW = (innerW - tileGap * (cols - 1)) / cols;
+                int tileH = Draw.SI(72);
+                StatTile[] tiles = { _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile };
+                for (int i = 0; i < tiles.Length; i++)
+                {
+                    int col = i % cols, row = i / cols;
+                    Place(tiles[i], margin + col * (tileW + tileGap), y + row * (tileH + tileGap), tileW, tileH);
+                }
+                int tileRows = (tiles.Length + cols - 1) / cols;
+                y += tileRows * tileH + (tileRows - 1) * tileGap + gap;
+
+                // Action card
+                int h1 = LayoutDiagActionCard(innerW);
+                Place(_diagActionCard, margin, y, innerW, h1);
+                y += h1 + gap;
+
+                // Detail card height calculation so list card fills remaining viewport comfortably
+                int detailH = LayoutDiagDetailCard(innerW);
+                int remaining = area.Height - (y - diagnosticsTab.AutoScrollPosition.Y) - detailH - gap - margin;
+                int listCardH = Math.Max(Draw.SI(260), remaining);
+
+                LayoutDiagListCard(innerW, listCardH);
+                Place(_diagListCard, margin, y, innerW, listCardH);
+                y += listCardH + gap;
+
+                Place(_diagDetailCard, margin, y, innerW, detailH);
+                y += detailH;
+
+                Size min = new Size(0, y - diagnosticsTab.AutoScrollPosition.Y + margin);
+                if (diagnosticsTab.AutoScrollMinSize != min) diagnosticsTab.AutoScrollMinSize = min;
+            }
+            finally
+            {
+                diagnosticsTab.ResumeLayout(false);
+                _diagLayingOut = false;
+            }
+        }
+
+        int LayoutDiagActionCard(int w)
+        {
+            int pad = Draw.SI(16), inner = w - pad * 2, y = pad;
+            Place(_diagActionCap, pad, y, inner, Draw.SI(24));
+            y += Draw.SI(26);
+
+            int sh = WrapHeight(_diagStatus, _diagStatus.Text, inner);
+            Place(_diagStatus, pad, y, inner, Math.Max(Draw.SI(20), sh));
+            y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
+
+            int bh = Draw.SI(34), bgap = Draw.SI(8);
+            FluentButton[] buttons = { _diagScanBtn, _diagAutoFixBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn };
+            int bx = pad;
+            foreach (FluentButton b in buttons)
+            {
+                int bw = ButtonWidth(b, Draw.SI(116));
+                if (bx > pad && bx + bw > w - pad)
+                {
+                    bx = pad;
+                    y += bh + bgap;
+                }
+                Place(b, bx, y, bw, bh);
+                bx += bw + bgap;
+            }
+            y += bh + Draw.SI(8);
+
+            Place(_diagBusy, pad, y, inner, Draw.SI(5));
+            return y + Draw.SI(14);
+        }
+
+        void LayoutDiagListCard(int w, int h)
+        {
+            int pad = Draw.SI(16), inner = w - pad * 2, y = pad;
+
+            int countW = Draw.SI(140);
+            Place(_diagListCap, pad, y, Math.Max(Draw.SI(120), inner - countW - Draw.SI(8)), Draw.SI(24));
+            Place(_diagCount, w - pad - countW, y + Draw.SI(2), countW, Draw.SI(20));
+            y += Draw.SI(28);
+
+            // Filter links row
+            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterRuntime };
+            int fx = pad;
+            int linkH = Draw.SI(22);
+            foreach (LinkLabel l in filters)
+            {
+                Size ps = l.PreferredSize;
+                Place(l, fx, y, ps.Width, linkH);
+                fx += ps.Width + Draw.SI(14);
+            }
+            if (_diagToggleSelect.Visible)
+            {
+                Size ts = _diagToggleSelect.PreferredSize;
+                Place(_diagToggleSelect, Math.Max(fx + Draw.SI(8), w - pad - ts.Width), y, ts.Width, linkH);
+            }
+            y += linkH + Draw.SI(8);
+
+            if (_diagMode == DiagViewMode.RuntimeLog)
+            {
+                int clearW = ButtonWidth(_diagClearRuntimeBtn, Draw.SI(110));
+                int clearH = Draw.SI(30);
+                Place(_diagMetricsLbl, pad, y + Draw.SI(4), Math.Max(Draw.SI(100), inner - clearW - Draw.SI(12)), Draw.SI(22));
+                Place(_diagClearRuntimeBtn, w - pad - clearW, y, clearW, clearH);
+                y += clearH + Draw.SI(8);
+
+                Place(_diagRuntimeList, pad, y, inner, Math.Max(Draw.SI(100), h - y - pad));
+            }
+            else
+            {
+                int searchH = Draw.SI(30);
+                Place(_diagSearch, pad, y, inner, searchH);
+                y += searchH + Draw.SI(8);
+
+                Place(_diagFaultList, pad, y, inner, Math.Max(Draw.SI(100), h - y - pad));
+            }
+        }
+
+        int LayoutDiagDetailCard(int w)
+        {
+            int pad = Draw.SI(16), inner = w - pad * 2, y = pad;
+            int bw = ButtonWidth(_diagFixSingleBtn, Draw.SI(130)), bh = Draw.SI(32);
+
+            Place(_diagDetailCap, pad, y, Math.Max(Draw.SI(120), inner - bw - Draw.SI(12)), Draw.SI(24));
+            Place(_diagFixSingleBtn, w - pad - bw, y - Draw.SI(2), bw, bh);
+            y += Math.Max(Draw.SI(26), bh + Draw.SI(4));
+
+            int bodyH = WrapHeight(_diagDetailBody, _diagDetailBody.Text, inner);
+            Place(_diagDetailBody, pad, y, inner, Math.Max(Draw.SI(36), bodyH + Draw.SI(4)));
+            return y + Math.Max(Draw.SI(36), bodyH + Draw.SI(4)) + pad;
+        }
+    }
+}

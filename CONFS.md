@@ -44,3 +44,11 @@
 
 - ```optimizer.exe /disablehpet```
 - ```optimizer.exe /enablehpet```
+
+## Failure Detection & Automatic Bug-Fixing Engine ##
+- Run a silent deep diagnostic scan and export a JSON report:
+  - ```optimizer.exe /diagnose```
+  - ```optimizer.exe /diagnose=C:\path\to\report.json```
+- Scan and automatically fix all safe issues (with rollback checkpoints) silently:
+  - ```optimizer.exe /autofix```
+  - ```optimizer.exe /autofix=C:\path\to\report.json```

@@ -63,7 +63,8 @@
   <ItemGroup>
     <Reference Include="Microsoft.VisualBasic" />
     <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
-      <HintPath>..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll</HintPath>
+      <HintPath Condition="Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll')">..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll</HintPath>
+      <HintPath Condition="!Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll')">Newtonsoft.Json.dll</HintPath>
     </Reference>
     <Reference Include="System" />
     <Reference Include="System.Core" />
@@ -248,6 +249,17 @@
       <DependentUpon>MainForm.cs</DependentUpon>
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Forms\MainForm.Diagnostics.cs">
+      <DependentUpon>MainForm.cs</DependentUpon>
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Controls\FaultList.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="Diagnostics\DiagnosticsModels.cs" />
+    <Compile Include="Diagnostics\RollbackManager.cs" />
+    <Compile Include="Diagnostics\SelfHealingEngine.cs" />
+    <Compile Include="Diagnostics\FaultDetectionEngine.cs" />
     <Compile Include="Controls\LockerList.cs">
       <SubType>Component</SubType>
     </Compile>
@@ -437,17 +449,6 @@
       <ProductName>.NET Framework 3.5 SP1</ProductName>
       <Install>false</Install>
     </BootstrapperPackage>
-  </ItemGroup>
-  <ItemGroup>
-    <COMReference Include="Shell32">
-      <Guid>{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}</Guid>
-      <VersionMajor>1</VersionMajor>
-      <VersionMinor>0</VersionMinor>
-      <Lcid>0</Lcid>
-      <WrapperTool>tlbimp</WrapperTool>
-      <Isolated>False</Isolated>
-      <EmbedInteropTypes>True</EmbedInteropTypes>
-    </COMReference>
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\Flags\croatia.png" />

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
@@ -24,7 +24,7 @@ namespace Optimizer {
 
         public enum Glyph {
             Default, Shield, Windows, Gear, Apps, Rocket, Download, Broom, Pulse, Globe, Wrench, Chip, Puzzle, Options,
-            Refresh, Search, Power, Help, Heart, Code, Chat, Document, Bug, Bulb, User, Lock, Eye, Drive
+            Refresh, Search, Power, Help, Heart, Code, Chat, Document, Bug, Bulb, User, Lock, Eye, Drive, AutoRepair
         }
 
         public SidebarNav()
@@ -542,6 +542,23 @@ namespace Optimizer {
                     case Glyph.User:
                         g.DrawEllipse(pen, x + w * 0.32f, y + 1, w * 0.36f, h * 0.38f);
                         g.DrawArc(pen, x + w * 0.12f, y + h * 0.5f, w * 0.76f, h * 0.9f, 180, 180);
+                        break;
+                    case Glyph.AutoRepair:
+                        using (GraphicsPath ap = new GraphicsPath())
+                        {
+                            ap.AddLines(new[] {
+                                new PointF(x + w / 2, y + 1), new PointF(x + w - 2, y + h * 0.22f), new PointF(x + w - 2, y + h * 0.5f) });
+                            ap.AddBezier(new PointF(x + w - 2, y + h * 0.5f), new PointF(x + w - 2, y + h * 0.78f), new PointF(x + w * 0.7f, y + h - 2), new PointF(x + w / 2, y + h - 1));
+                            ap.AddBezier(new PointF(x + w / 2, y + h - 1), new PointF(x + w * 0.3f, y + h - 2), new PointF(x + 2, y + h * 0.78f), new PointF(x + 2, y + h * 0.5f));
+                            ap.AddLines(new[] { new PointF(x + 2, y + h * 0.5f), new PointF(x + 2, y + h * 0.22f) });
+                            ap.CloseFigure();
+                            g.DrawPath(pen, ap);
+                        }
+                        g.DrawLines(pen, new[] {
+                            new PointF(x + w * 0.30f, y + h * 0.52f),
+                            new PointF(x + w * 0.45f, y + h * 0.67f),
+                            new PointF(x + w * 0.72f, y + h * 0.36f)
+                        });
                         break;
                     default:
                         g.DrawEllipse(pen, x + 2, y + 2, w - 4, h - 4);

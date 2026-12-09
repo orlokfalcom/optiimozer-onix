@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -10,16 +10,7 @@ namespace Optimizer {
 
         static string T(string key, string fallback)
         {
-            try
-            {
-                JObject list = (object)OptionsHelper.TranslationList as JObject;
-                string value = list == null ? null : (string)list[key];
-                return string.IsNullOrEmpty(value) ? fallback : value;
-            }
-            catch
-            {
-                return fallback;
-            }
+            return OptionsHelper.GetTranslation(key, fallback);
         }
 
         static void Place(Control c, int x, int y, int w, int h)
@@ -133,6 +124,7 @@ namespace Optimizer {
             InitAppsUi();
             InitIntegratorUi();
             InitRegistryUi();
+            InitDiagnosticsUi();
             InitOptionsUi();
             RefreshModernTabStrings();
         }
@@ -148,6 +140,7 @@ namespace Optimizer {
             RefreshAppsStrings();
             RefreshIntegratorStrings();
             RefreshRegistryStrings();
+            RefreshDiagnosticsStrings();
             RefreshOptionsStrings();
         }
     }

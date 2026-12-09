@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -20,7 +20,8 @@ namespace Optimizer {
         readonly List<OptionsAction> _optActions = new List<OptionsAction>();
         readonly List<LinkChip> _optChips = new List<LinkChip>();
         readonly Dictionary<Control, Func<int, int>> _optMeasure = new Dictionary<Control, Func<int, int>>();
-        OptionsSection _optGeneral, _optAppearance, _optLanguage, _optUpdates, _optTrouble, _optAbout;
+        OptionsSection _optGeneral, _optAutoRepair, _optAppearance, _optLanguage, _optUpdates, _optTrouble, _optAbout;
+        ToggleCard _optAutoHealToggle, _optWatchdogToggle, _optBackupToggle;
         CardPanel _optAccentCard, _optLangCard, _optUpdateCard, _optTroubleCard, _optAboutCard;
         FluentLabel _optAccentTitle, _optAccentHint, _optLangTitle, _optLangHint, _optAppName, _optVersion;
         AccentSwatches _optSwatches;
@@ -34,6 +35,29 @@ namespace Optimizer {
             ToggleCard[] general = { quickAccessToggle, autoStartToggle, autoUpdateToggle };
             foreach (ToggleCard t in general) Reparent(t, optionsTab);
             Reparent(themeModeToggle, optionsTab);
+
+            // Auto-Repair & Self-Healing Engine toggles
+            _optAutoHealToggle = new ToggleCard { Name = "autoHealToggle", ToggleChecked = OptionsHelper.CurrentOptions.AutoHealRuntimeFaults != false };
+            _optWatchdogToggle = new ToggleCard { Name = "watchdogToggle", ToggleChecked = OptionsHelper.CurrentOptions.EnableHealthWatchdog != false };
+            _optBackupToggle = new ToggleCard { Name = "repairBackupToggle", ToggleChecked = OptionsHelper.CurrentOptions.AutoRepairCreateBackups != false };
+            optionsTab.Controls.AddRange(new Control[] { _optAutoHealToggle, _optWatchdogToggle, _optBackupToggle });
+
+            _optAutoHealToggle.ToggleClicked += (s, e) =>
+            {
+                OptionsHelper.CurrentOptions.AutoHealRuntimeFaults = _optAutoHealToggle.ToggleChecked;
+                OptionsHelper.SaveSettings();
+            };
+            _optWatchdogToggle.ToggleClicked += (s, e) =>
+            {
+                OptionsHelper.CurrentOptions.EnableHealthWatchdog = _optWatchdogToggle.ToggleChecked;
+                OptionsHelper.SaveSettings();
+                SelfHealingEngine.UpdateWatchdogState();
+            };
+            _optBackupToggle.ToggleClicked += (s, e) =>
+            {
+                OptionsHelper.CurrentOptions.AutoRepairCreateBackups = _optBackupToggle.ToggleChecked;
+                OptionsHelper.SaveSettings();
+            };
 
             // Appearance: dark mode + accent color card
             _optAccentCard = NewCard(optionsTab);
@@ -84,6 +108,7 @@ namespace Optimizer {
             _optMeasure[_optAboutCard] = LayoutOptionsAbout;
 
             _optGeneral = NewOptionsSection(general);
+            _optAutoRepair = NewOptionsSection(_optAutoHealToggle, _optWatchdogToggle, _optBackupToggle);
             _optAppearance = NewOptionsSection(themeModeToggle, _optAccentCard);
             _optLanguage = NewOptionsSection(_optLangCard);
             _optUpdates = new OptionsSection { Header = Mirror(lblUpdating, optionsTab, 10.5f, Typography.Weight.Semibold, LabelTone.Primary, LayoutOptionsTab), Blocks = new Control[] { _optUpdateCard } };
@@ -129,6 +154,10 @@ namespace Optimizer {
         void RefreshOptionsStrings()
         {
             _optGeneral.Header.Text = T("optGeneral", "General");
+            _optAutoRepair.Header.Text = T("optAutoRepair", "Failure Detection & Self-Healing");
+            _optAutoHealToggle.LabelText = T("optAutoHealToggle", "Automatically self-heal runtime errors");
+            _optWatchdogToggle.LabelText = T("optWatchdogToggle", "Background health watchdog monitor");
+            _optBackupToggle.LabelText = T("optBackupToggle", "Create rollback checkpoints before auto-fixes");
             _optAppearance.Header.Text = T("optAppearance", "Appearance");
             _optLanguage.Header.Text = T("optLanguage", "Language");
             _optAbout.Header.Text = T("optAbout", "About & support");
@@ -157,13 +186,13 @@ namespace Optimizer {
                 if (inner >= Draw.SI(820))
                 {
                     int colW = (inner - colGap) / 2;
-                    int left = LayoutOptionsColumn(margin, top, colW, _optGeneral, _optAppearance, _optLanguage);
+                    int left = LayoutOptionsColumn(margin, top, colW, _optGeneral, _optAutoRepair, _optAppearance, _optLanguage);
                     int right = LayoutOptionsColumn(margin + colW + colGap, top, colW, _optUpdates, _optTrouble, _optAbout);
                     bottom = Math.Max(left, right);
                 }
                 else
                 {
-                    bottom = LayoutOptionsColumn(margin, top, inner, _optGeneral, _optAppearance, _optLanguage, _optUpdates, _optTrouble, _optAbout);
+                    bottom = LayoutOptionsColumn(margin, top, inner, _optGeneral, _optAutoRepair, _optAppearance, _optLanguage, _optUpdates, _optTrouble, _optAbout);
                 }
 
                 Size min = new Size(0, bottom - optionsTab.AutoScrollPosition.Y + margin);

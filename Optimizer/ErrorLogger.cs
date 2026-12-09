@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -73,6 +73,17 @@ namespace Optimizer {
                     entry.AppendLine();
                     entry.AppendLine();
                     File.AppendAllText(ErrorLogFile, entry.ToString());
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (!string.Equals(functionName, "SelfHealingEngine.UIThreadException", StringComparison.Ordinal)
+                    && !string.Equals(functionName, "SelfHealingEngine.UnhandledException", StringComparison.Ordinal)
+                    && !string.Equals(functionName, "SelfHealingEngine.UnobservedTaskException", StringComparison.Ordinal))
+                {
+                    SelfHealingEngine.CaptureFault(functionName, "LoggedError", errorMessage, errorStackTrace);
                 }
             }
             catch { }

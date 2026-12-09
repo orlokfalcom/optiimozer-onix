@@ -1,5 +1,7 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -17,12 +19,12 @@ namespace Optimizer {
 
         internal static string GetCurrentVersionTostring()
         {
-            return $"{Major.ToString()}.{Minor.ToString()}";
+            return $"{Major.ToString(CultureInfo.InvariantCulture)}.{Minor.ToString(CultureInfo.InvariantCulture)}";
         }
 
         internal static float GetCurrentVersionToFloat()
         {
-            return float.Parse(GetCurrentVersionTostring());
+            return float.Parse(GetCurrentVersionTostring(), CultureInfo.InvariantCulture);
         }
 
         internal static bool SILENT_MODE = false;
@@ -59,7 +61,7 @@ namespace Optimizer {
             AppDomain.CurrentDomain.AssemblyResolve += CurrentDomain_AssemblyResolve;
             EmbeddedAssembly.Load(_jsonAssembly, _jsonAssembly.Replace("Optimizer.", string.Empty));
 
-            DPI_PREFERENCE = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ThemeManager", "LastLoadedDPI", "96"));
+            DPI_PREFERENCE = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ThemeManager", "LastLoadedDPI", "96") ?? "96", CultureInfo.InvariantCulture);
             if (DPI_PREFERENCE <= 0)
             {
                 DPI_PREFERENCE = 96;
@@ -69,23 +71,31 @@ namespace Optimizer {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            // Elevate before acquiring the single-instance mutex so child process never races with parent
+            if (!Utilities.IsAdmin())
+            {
+                try
+                {
+                    string file = Process.GetCurrentProcess().MainModule.FileName;
+                    ProcessStartInfo p = new ProcessStartInfo(file);
+                    p.Verb = "runas";
+                    p.Arguments = string.Join(" ", switches.Select(s => s.Contains(" ") ? "\"" + s + "\"" : s));
+                    Process.Start(p);
+                }
+                catch (Win32Exception)
+                {
+                    // User cancelled UAC prompt
+                }
+                Environment.Exit(0);
+                return;
+            }
+
             // single-instance mechanism
             MUTEX = new Mutex(true, MUTEX_GUID, out _notRunning);
 
             if (!_notRunning)
             {
                 FluentMessageBox.Show(_alreadyRunningMsg, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                Environment.Exit(0);
-                return;
-            }
-
-            if (!Utilities.IsAdmin())
-            {
-                string file = Process.GetCurrentProcess().MainModule.FileName;
-                ProcessStartInfo p = new ProcessStartInfo(file);
-                p.Verb = "runas";
-                p.Arguments = string.Join(" ", switches);
-                Process.Start(p);
                 Environment.Exit(0);
                 return;
             }
@@ -99,6 +109,7 @@ namespace Optimizer {
             }
 
             CoreHelper.Deploy();
+            SelfHealingEngine.Initialize();
 
             if (switches.Length == 1)
             {
@@ -115,6 +126,34 @@ namespace Optimizer {
                 if (arg == "/repair")
                 {
                     Utilities.Repair(true);
+                    return;
+                }
+
+                if (arg == "/diagnose" || arg.StartsWith("/diagnose="))
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string outputPath = arg.StartsWith("/diagnose=")
+                        ? switches[0].Trim().Substring("/diagnose=".Length).Trim('"')
+                        : Path.Combine(CoreHelper.CoreFolder, "DiagnosticReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
+                    FaultDetectionEngine.ExportReport(report, outputPath);
+                    Environment.Exit(report.CriticalCount > 0 ? 2 : 0);
+                    return;
+                }
+
+                if (arg == "/autofix" || arg.StartsWith("/autofix="))
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string outputPath = arg.StartsWith("/autofix=")
+                        ? switches[0].Trim().Substring("/autofix=".Length).Trim('"')
+                        : Path.Combine(CoreHelper.CoreFolder, "AutoFixReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
+                    FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings).GetAwaiter().GetResult();
+                    DiagnosticReport updated = FaultDetectionEngine.BuildReport(report.Findings, report.ScanDurationMs);
+                    FaultDetectionEngine.ExportReport(updated, outputPath);
+                    Environment.Exit(0);
                     return;
                 }
 
@@ -235,8 +274,8 @@ namespace Optimizer {
 
         private static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
-            Exception error = (Exception)e.ExceptionObject;
-            Logger.LogError("Program.Main-UnhandledException", error.Message, error.StackTrace);
+            Exception error = e.ExceptionObject as Exception;
+            Logger.LogError("Program.Main-UnhandledException", error != null ? error.Message : Convert.ToString(e.ExceptionObject), error != null ? error.StackTrace : string.Empty);
         }
 
         private static void LoadSettings()
@@ -268,18 +307,19 @@ namespace Optimizer {
                 //}
 
                 // ideal place to replace internal messages from translation list
-                _adminMissingMessage = OptionsHelper.TranslationList["adminMissingMsg"];
-                _unsupportedMessage = OptionsHelper.TranslationList["unsupportedMsg"];
-                _confInvalidFormatMsg = OptionsHelper.TranslationList["confInvalidFormatMsg"];
-                _confInvalidVersionMsg = OptionsHelper.TranslationList["confInvalidVersionMsg"];
-                _confNotFoundMsg = OptionsHelper.TranslationList["confNotFoundMsg"];
-                _argInvalidMsg = OptionsHelper.TranslationList["argInvalidMsg"];
-                _alreadyRunningMsg = OptionsHelper.TranslationList["alreadyRunningMsg"];
+                _adminMissingMessage = OptionsHelper.GetTranslation("adminMissingMsg", _adminMissingMessage);
+                _unsupportedMessage = OptionsHelper.GetTranslation("unsupportedMsg", _unsupportedMessage);
+                _confInvalidFormatMsg = OptionsHelper.GetTranslation("confInvalidFormatMsg", _confInvalidFormatMsg);
+                _confInvalidVersionMsg = OptionsHelper.GetTranslation("confInvalidVersionMsg", _confInvalidVersionMsg);
+                _confNotFoundMsg = OptionsHelper.GetTranslation("confNotFoundMsg", _confNotFoundMsg);
+                _argInvalidMsg = OptionsHelper.GetTranslation("argInvalidMsg", _argInvalidMsg);
+                _alreadyRunningMsg = OptionsHelper.GetTranslation("alreadyRunningMsg", _alreadyRunningMsg);
             }
             catch (Exception ex)
             {
                 Logger.LogError("Program.Main-LoadSettings", ex.Message, ex.StackTrace);
-                Environment.Exit(0);
+                OptionsHelper.ResetToDefaults();
+                OptionsHelper.LoadTranslation();
             }
         }
 
