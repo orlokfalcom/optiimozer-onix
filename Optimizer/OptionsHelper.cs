@@ -13,7 +13,7 @@ namespace Optimizer {
         internal static Color BackAccentColor = Color.FromArgb(40, 40, 40);
         internal static Color TextColor;
 
-        internal readonly static string SettingsFile = CoreHelper.CoreFolder + "\\Optimizer.json";
+        internal readonly static string SettingsFile = Path.Combine(CoreHelper.CoreFolder, "Optimizer.json");
 
         internal static Options CurrentOptions = new Options();
 

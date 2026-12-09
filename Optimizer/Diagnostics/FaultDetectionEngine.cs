@@ -343,6 +343,8 @@ namespace Optimizer {
         internal static string ExportReport(DiagnosticReport report, string targetPath)
         {
             if (report == null) throw new ArgumentNullException(nameof(report));
+            string dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
             if (targetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {

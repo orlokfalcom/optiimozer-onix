@@ -82,10 +82,22 @@ namespace Optimizer {
             if (switches != null && switches.Length >= 1)
             {
                 string firstArg = switches[0].Trim().ToLowerInvariant();
-                if (firstArg == "--info" || firstArg == "/info" || firstArg == "--capabilities" || firstArg == "/capabilities")
+                if (firstArg == "--info" || firstArg == "/info" || firstArg.StartsWith("--info=") || firstArg.StartsWith("/info=") ||
+                    firstArg == "--capabilities" || firstArg == "/capabilities" || firstArg.StartsWith("--capabilities=") || firstArg.StartsWith("/capabilities="))
                 {
                     string json = Newtonsoft.Json.JsonConvert.SerializeObject(PlatformManager.Current, Newtonsoft.Json.Formatting.Indented);
-                    Console.WriteLine(json);
+                    int eq = switches[0].Trim().IndexOf('=');
+                    if (eq >= 0)
+                    {
+                        string outFile = switches[0].Trim().Substring(eq + 1).Trim('"');
+                        string dir = Path.GetDirectoryName(outFile);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        File.WriteAllText(outFile, json, new System.Text.UTF8Encoding(false));
+                    }
+                    else
+                    {
+                        Console.WriteLine(json);
+                    }
                     Environment.Exit(0);
                     return;
                 }
@@ -131,7 +143,7 @@ namespace Optimizer {
             CoreHelper.Deploy();
             SelfHealingEngine.Initialize();
 
-            if (switches.Length >= 1)
+            if (switches != null && switches.Length >= 1)
             {
                 string arg = switches[0].Trim().ToLowerInvariant();
                 bool hasDryRun = switches.Any(s => string.Equals(s.Trim(), "--dry-run", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/dry-run", StringComparison.OrdinalIgnoreCase));
@@ -315,7 +327,11 @@ namespace Optimizer {
                     LoadSettings();
                     SilentOps.ProcessAllActions();
                     OptionsHelper.SaveSettings();
+                    return;
                 }
+
+                // Fallback: unrecognized switches start normal UI instead of silently exiting
+                StartMainForm();
             }
             else
             {

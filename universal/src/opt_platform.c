@@ -18,6 +18,7 @@
   #include <ws2tcpip.h>
   #include <windows.h>
   #include <direct.h>
+  #include <process.h>
   #include <sys/stat.h>
   #pragma comment(lib, "ws2_32.lib")
   #pragma comment(lib, "advapi32.lib")
@@ -28,6 +29,7 @@
   #include <sys/utsname.h>
   #include <sys/statvfs.h>
   #include <sys/socket.h>
+  #include <sys/wait.h>
   #include <netdb.h>
   #include <arpa/inet.h>
   #include <fcntl.h>
@@ -39,6 +41,7 @@
 
 static OptPlatformInfo g_platform;
 static int g_platform_inited = 0;
+static unsigned int g_tmp_seq = 0;
 
 static void safe_copy(char *dst, size_t dst_size, const char *src) {
     if (!dst || dst_size == 0) return;
@@ -57,11 +60,41 @@ static void trim_crlf(char *s) {
     }
 }
 
+static void strip_trailing_sep(char *s) {
+    if (!s) return;
+    size_t n = strlen(s);
+    while (n > 1 && (s[n - 1] == '/' || s[n - 1] == '\\')) {
+        if (n == 3 && s[1] == ':') break; /* preserve "C:\" */
+        s[--n] = '\0';
+    }
+}
+
+static int is_safe_ip_str(const char *s) {
+    if (!s || !s[0] || strlen(s) > 64) return 0;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!(isxdigit(c) || c == '.' || c == ':')) return 0;
+    }
+    return 1;
+}
+
+static int is_safe_ident(const char *s, int allow_space) {
+    if (!s || !s[0] || strlen(s) > 128) return 0;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '@' || (allow_space && c == ' ')) continue;
+        return 0;
+    }
+    return 1;
+}
+
 uint64_t opt_time_ms(void) {
 #if defined(OPT_OS_WINDOWS)
     LARGE_INTEGER freq, counter;
     if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&counter) && freq.QuadPart > 0) {
-        return (uint64_t)((counter.QuadPart * 1000ULL) / (uint64_t)freq.QuadPart);
+        uint64_t f = (uint64_t)freq.QuadPart;
+        uint64_t c = (uint64_t)counter.QuadPart;
+        return (c / f) * 1000ULL + ((c % f) * 1000ULL) / f;
     }
     return (uint64_t)GetTickCount64();
 #elif defined(OPT_OS_POSIX) && defined(CLOCK_MONOTONIC)
@@ -146,6 +179,7 @@ int opt_mkdir_p(const char *path) {
 }
 
 int opt_copy_file(const char *src, const char *dst) {
+    if (!src || !dst) return 0;
     FILE *in = fopen(src, "rb");
     if (!in) return 0;
     FILE *out = fopen(dst, "wb");
@@ -156,6 +190,7 @@ int opt_copy_file(const char *src, const char *dst) {
     while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
         if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
     }
+    if (ferror(in)) ok = 0;
     fclose(in);
     if (fclose(out) != 0) ok = 0;
     return ok;
@@ -163,8 +198,14 @@ int opt_copy_file(const char *src, const char *dst) {
 
 int opt_atomic_write(const char *path, const char *data, size_t len) {
     if (!path || !data) return 0;
-    char tmp[560];
-    snprintf(tmp, sizeof(tmp), "%s.opt.tmp", path);
+    char tmp[600];
+    unsigned long pid_val = 0;
+#if defined(OPT_OS_WINDOWS)
+    pid_val = (unsigned long)GetCurrentProcessId();
+#elif defined(OPT_OS_POSIX)
+    pid_val = (unsigned long)getpid();
+#endif
+    snprintf(tmp, sizeof(tmp), "%s.%lu.%u.opt.tmp", path, pid_val, ++g_tmp_seq);
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         /* fallback direct write if directory blocks temp file creation */
@@ -230,7 +271,7 @@ int opt_run_cmd(const char *cmd, OptCommandResult *out) {
     }
     out->output[total] = '\0';
     int status = pclose(fp);
-    out->exit_code = (status == -1) ? -1 : ((status >> 8) & 0xFF);
+    out->exit_code = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
     trim_crlf(out->output);
     return (out->exit_code == 0);
 #else
@@ -257,7 +298,7 @@ void opt_json_escape(const char *src, char *dst, size_t dst_size) {
             default:
                 if (c < 0x20) {
                     int n = snprintf(dst + j, dst_size - j, "\\u%04x", (unsigned int)c);
-                    if (n > 0) j += (size_t)n;
+                    if (n > 0 && j + (size_t)n < dst_size) j += (size_t)n;
                 } else {
                     dst[j++] = (char)c;
                 }
@@ -296,6 +337,7 @@ void opt_capabilities_to_str(uint64_t caps, char *buf, size_t buf_size) {
         if ((caps & table[i].bit) == table[i].bit) {
             int n = snprintf(buf + pos, buf_size - pos, "%s%s", pos > 0 ? ", " : "", table[i].name);
             if (n > 0 && pos + (size_t)n < buf_size) pos += (size_t)n;
+            else break;
         }
     }
 }
@@ -352,7 +394,8 @@ int opt_win_reg_read_dword(int hklm, const char *subkey, const char *value_name,
     HKEY root = hklm ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
     HKEY key = NULL;
     if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) return 0;
-    DWORD type = 0, data = 0, size = sizeof(data);
+    DWORD type = 0, size = sizeof(uint64_t);
+    uint64_t data = 0;
     LONG rc = RegQueryValueExA(key, value_name, NULL, &type, (LPBYTE)&data, &size);
     RegCloseKey(key);
     if (rc == ERROR_SUCCESS && (type == REG_DWORD || type == REG_QWORD)) {
@@ -373,10 +416,11 @@ int opt_win_reg_write_dword(int hklm, const char *subkey, const char *value_name
 }
 
 int opt_win_reg_read_string(int hklm, const char *subkey, const char *value_name, char *out_buf, size_t out_size) {
+    if (!out_buf || out_size == 0) return 0;
     HKEY root = hklm ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
     HKEY key = NULL;
     if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) return 0;
-    DWORD type = 0, size = (DWORD)out_size;
+    DWORD type = 0, size = (DWORD)(out_size - 1);
     LONG rc = RegQueryValueExA(key, value_name, NULL, &type, (LPBYTE)out_buf, &size);
     RegCloseKey(key);
     if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
@@ -450,6 +494,7 @@ void opt_platform_init(OptPlatformInfo *info) {
 
         DWORD tlen = GetTempPathA((DWORD)sizeof(info->temp_dir), info->temp_dir);
         if (tlen == 0) safe_copy(info->temp_dir, sizeof(info->temp_dir), "C:\\Windows\\Temp");
+        strip_trailing_sep(info->temp_dir);
 
         char winroot[16] = "C:\\";
         if (sysdir[0] && sysdir[1] == ':') { winroot[0] = sysdir[0]; winroot[1] = ':'; winroot[2] = '\\'; winroot[3] = '\0'; }
@@ -550,6 +595,7 @@ void opt_platform_init(OptPlatformInfo *info) {
 
         const char *tmp = getenv("TMPDIR");
         safe_copy(info->temp_dir, sizeof(info->temp_dir), (tmp && tmp[0]) ? tmp : "/tmp");
+        strip_trailing_sep(info->temp_dir);
         safe_copy(info->root_path, sizeof(info->root_path), "/");
 
         info->capabilities =
@@ -709,7 +755,9 @@ int opt_flush_dns(char *msg, size_t msg_size) {
 }
 
 int opt_set_dns(const char *iface, const char *dns1, const char *dns2, char *msg, size_t msg_size) {
-    if (!dns1 || !dns1[0]) { safe_copy(msg, msg_size, "Primary DNS IP required."); return 0; }
+    if (!is_safe_ip_str(dns1)) { safe_copy(msg, msg_size, "Valid primary DNS IP required."); return 0; }
+    if (dns2 && dns2[0] && !is_safe_ip_str(dns2)) { safe_copy(msg, msg_size, "Invalid secondary DNS IP."); return 0; }
+    if (iface && iface[0] && !is_safe_ident(iface, 1)) { safe_copy(msg, msg_size, "Invalid interface name."); return 0; }
 #if defined(OPT_OS_WINDOWS)
     OptCommandResult r;
     char cmd[512];
@@ -726,7 +774,7 @@ int opt_set_dns(const char *iface, const char *dns1, const char *dns2, char *msg
     OptCommandResult r;
     char cmd[512];
     if (!iface || !iface[0]) iface = "Wi-Fi";
-    snprintf(cmd, sizeof(cmd), "networksetup -setdnsservers \"%s\" %s %s", iface, dns1, dns2 ? dns2 : "");
+    snprintf(cmd, sizeof(cmd), "networksetup -setdnsservers \"%s\" %s %s", iface, dns1, (dns2 && dns2[0]) ? dns2 : "");
     if (opt_run_cmd(cmd, &r)) { safe_copy(msg, msg_size, "DNS updated via networksetup."); return 1; }
     safe_copy(msg, msg_size, r.output);
     return 0;
@@ -735,7 +783,7 @@ int opt_set_dns(const char *iface, const char *dns1, const char *dns2, char *msg
     char content[256];
     int n = snprintf(content, sizeof(content), "# Managed by Optimizer Universal\nnameserver %s\n%s%s%s",
                      dns1, (dns2 && dns2[0]) ? "nameserver " : "", (dns2 && dns2[0]) ? dns2 : "", (dns2 && dns2[0]) ? "\n" : "");
-    if (n > 0 && opt_atomic_write("/etc/resolv.conf", content, (size_t)n)) {
+    if (n > 0 && (size_t)n < sizeof(content) && opt_atomic_write("/etc/resolv.conf", content, (size_t)n)) {
         safe_copy(msg, msg_size, "Updated /etc/resolv.conf.");
         return 1;
     }
@@ -749,39 +797,47 @@ int opt_set_dns(const char *iface, const char *dns1, const char *dns2, char *msg
 }
 
 int opt_reset_dns(const char *iface, char *msg, size_t msg_size) {
+    if (iface && iface[0] && !is_safe_ident(iface, 1)) { safe_copy(msg, msg_size, "Invalid interface name."); return 0; }
+#if defined(OPT_OS_WINDOWS)
     OptCommandResult r;
     char cmd[320];
-#if defined(OPT_OS_WINDOWS)
     if (!iface || !iface[0]) { safe_copy(msg, msg_size, "Interface name required."); return 0; }
     snprintf(cmd, sizeof(cmd), "netsh interface ipv4 set dnsservers name=\"%s\" dhcp", iface);
     if (opt_run_cmd(cmd, &r)) { safe_copy(msg, msg_size, "DNS reset to DHCP."); return 1; }
     safe_copy(msg, msg_size, r.output);
     return 0;
 #elif defined(OPT_OS_MACOS)
+    OptCommandResult r;
+    char cmd[320];
     if (!iface || !iface[0]) iface = "Wi-Fi";
     snprintf(cmd, sizeof(cmd), "networksetup -setdnsservers \"%s\" Empty", iface);
     if (opt_run_cmd(cmd, &r)) { safe_copy(msg, msg_size, "DNS reset to automatic."); return 1; }
     return 0;
 #else
-    (void)iface; (void)cmd; (void)r;
+    (void)iface;
     safe_copy(msg, msg_size, "Reset DNS requires OS network manager (nmcli/dhclient).");
     return 0;
 #endif
 }
 
 int opt_service_action(const char *name, const char *action, char *msg, size_t msg_size) {
-    if (!name || !action) return 0;
+    if (!is_safe_ident(name, 0) || !action) { safe_copy(msg, msg_size, "Invalid service name."); return 0; }
+    if (strcmp(action, "start") != 0 && strcmp(action, "stop") != 0 && strcmp(action, "status") != 0) {
+        safe_copy(msg, msg_size, "Unsupported action (use start|stop|status).");
+        return 0;
+    }
+#if defined(OPT_OS_WINDOWS)
     OptCommandResult r;
     char cmd[320];
-#if defined(OPT_OS_WINDOWS)
     if (strcmp(action, "start") == 0) snprintf(cmd, sizeof(cmd), "sc start \"%s\"", name);
     else if (strcmp(action, "stop") == 0) snprintf(cmd, sizeof(cmd), "sc stop \"%s\"", name);
-    else if (strcmp(action, "status") == 0) snprintf(cmd, sizeof(cmd), "sc query \"%s\"", name);
-    else { safe_copy(msg, msg_size, "Unsupported action (use start|stop|status)."); return 0; }
+    else snprintf(cmd, sizeof(cmd), "sc query \"%s\"", name);
     int ok = opt_run_cmd(cmd, &r);
     safe_copy(msg, msg_size, r.output[0] ? r.output : (ok ? "OK" : "Service command failed."));
     return ok;
 #elif defined(OPT_OS_POSIX)
+    OptCommandResult r;
+    char cmd[320];
     const OptPlatformInfo *p = opt_platform_get();
     if (strcmp(p->init_system, "systemd") == 0) snprintf(cmd, sizeof(cmd), "systemctl %s %s 2>&1", action, name);
     else if (strcmp(p->init_system, "launchd") == 0) snprintf(cmd, sizeof(cmd), "launchctl %s %s 2>&1", strcmp(action, "start") == 0 ? "start" : "stop", name);
@@ -790,7 +846,6 @@ int opt_service_action(const char *name, const char *action, char *msg, size_t m
     safe_copy(msg, msg_size, r.output[0] ? r.output : (ok ? "OK" : "Service command failed."));
     return ok;
 #else
-    (void)cmd; (void)r;
     safe_copy(msg, msg_size, "Service management unsupported on bare ISO C99 target.");
     return 0;
 #endif
@@ -827,7 +882,7 @@ int opt_tcp_ping_ms(const char *host, int port, uint64_t *latency_ms) {
     if (latency_ms) *latency_ms = 0;
 #if defined(OPT_OS_WINDOWS) || defined(OPT_OS_POSIX)
     char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%d", port > 0 ? port : 443);
+    snprintf(port_str, sizeof(port_str), "%d", (port > 0 && port <= 65535) ? port : 443);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;

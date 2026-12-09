@@ -195,8 +195,10 @@ int main(int argc, char **argv) {
         OptCleanStats st;
         opt_cleaner_run(exec_del, &st);
         if (as_json) {
+            char e_tmp[320];
+            opt_json_escape(pinfo.temp_dir, e_tmp, sizeof(e_tmp));
             printf("{\"tempDir\":\"%s\",\"totalFiles\":%llu,\"totalBytes\":%llu,\"deletedFiles\":%llu,\"freedBytes\":%llu}\n",
-                   pinfo.temp_dir, (unsigned long long)st.total_files, (unsigned long long)st.total_bytes,
+                   e_tmp, (unsigned long long)st.total_files, (unsigned long long)st.total_bytes,
                    (unsigned long long)st.deleted_files, (unsigned long long)st.freed_bytes);
         } else {
             printf("Temp folder : %s\nScanned     : %llu files (%.2f MB)\n",
@@ -218,8 +220,10 @@ int main(int argc, char **argv) {
         int dns_ok = opt_dns_lookup_ms(argv[2], &dns_ms, ip, sizeof(ip));
         int tcp_ok = opt_tcp_ping_ms(argv[2], port, &tcp_ms);
         if (as_json) {
+            char e_host[320];
+            opt_json_escape(argv[2], e_host, sizeof(e_host));
             printf("{\"host\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"dnsOk\":%s,\"dnsMs\":%llu,\"tcpOk\":%s,\"tcpMs\":%llu}\n",
-                   argv[2], ip, port, dns_ok ? "true" : "false", (unsigned long long)dns_ms,
+                   e_host, ip, port, dns_ok ? "true" : "false", (unsigned long long)dns_ms,
                    tcp_ok ? "true" : "false", (unsigned long long)tcp_ms);
         } else {
             printf("Host: %s (%s) | DNS: %s (%llu ms) | TCP:%d: %s (%llu ms)\n",

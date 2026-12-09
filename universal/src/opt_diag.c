@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <time.h>
 
 #if defined(OPT_OS_WINDOWS)
@@ -26,6 +27,19 @@ static void s_copy(char *dst, size_t sz, const char *src) {
     if (n >= sz) n = sz - 1;
     memcpy(dst, src, n);
     dst[n] = '\0';
+}
+
+static void buf_appendf(char *buf, size_t buf_size, size_t *pos, const char *fmt, ...) {
+    if (!buf || !pos || *pos >= buf_size) return;
+    size_t rem = buf_size - *pos;
+    if (rem <= 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *pos, rem, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    if ((size_t)n >= rem) *pos = buf_size - 1;
+    else *pos += (size_t)n;
 }
 
 /* ============================================================================
@@ -68,34 +82,40 @@ int opt_rollback_record_reg_dword(const char *rule_id, int hklm, const char *sub
 }
 
 int opt_rollback_list(char *out_buf, size_t buf_size, int as_json) {
+    if (!out_buf || buf_size == 0) return 0;
+    out_buf[0] = '\0';
     char dir[320], idx[360];
     rollback_paths(dir, sizeof(dir), idx, sizeof(idx));
     FILE *f = fopen(idx, "r");
     size_t pos = 0;
-    if (as_json) pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "[");
+    if (as_json) buf_appendf(out_buf, buf_size, &pos, "[");
     int count = 0;
     if (f) {
         char line[768];
         while (fgets(line, sizeof(line), f)) {
             char *nl = strchr(line, '\n'); if (nl) *nl = '\0';
+            char *cr = strchr(line, '\r'); if (cr) *cr = '\0';
             char *t1 = strchr(line, '\t'); if (!t1) continue; *t1++ = '\0';
             char *t2 = strchr(t1, '\t'); if (!t2) continue; *t2++ = '\0';
             char *t3 = strchr(t2, '\t'); if (!t3) continue; *t3++ = '\0';
             char *t4 = strchr(t3, '\t'); if (!t4) continue; *t4++ = '\0';
             if (as_json) {
-                char e_target[512];
+                char e_id[128], e_type[64], e_rule[128], e_target[512];
+                opt_json_escape(line, e_id, sizeof(e_id));
+                opt_json_escape(t1, e_type, sizeof(e_type));
+                opt_json_escape(t2, e_rule, sizeof(e_rule));
                 opt_json_escape(t3, e_target, sizeof(e_target));
-                pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "%s{\"id\":\"%s\",\"type\":\"%s\",\"rule\":\"%s\",\"target\":\"%s\"}",
-                                        count > 0 ? "," : "", line, t1, t2, e_target);
+                buf_appendf(out_buf, buf_size, &pos, "%s{\"id\":\"%s\",\"type\":\"%s\",\"rule\":\"%s\",\"target\":\"%s\"}",
+                            count > 0 ? "," : "", e_id, e_type, e_rule, e_target);
             } else {
-                pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "%s  [%s]  %s -> %s\n", line, t1, t2, t3);
+                buf_appendf(out_buf, buf_size, &pos, "%s  [%s]  %s -> %s\n", line, t1, t2, t3);
             }
             count++;
             if (pos + 256 >= buf_size) break;
         }
         fclose(f);
     }
-    if (as_json) snprintf(out_buf + pos, buf_size - pos, "]");
+    if (as_json) buf_appendf(out_buf, buf_size, &pos, "]");
     else if (count == 0) s_copy(out_buf, buf_size, "No rollback checkpoints recorded yet.\n");
     return count;
 }
@@ -162,10 +182,21 @@ static int fix_clean_temp(const char *rule_id, const char *target, char *out_msg
 }
 
 static int fix_restore_hosts_localhost(const char *rule_id, const char *target, char *out_msg, size_t out_size, char *out_rb, size_t rb_size) {
-    const OptPlatformInfo *p = opt_platform_get();
-    opt_rollback_backup_file(rule_id, p->hosts_path, out_rb, rb_size);
-    (void)target;
-    return opt_hosts_add("127.0.0.1", "localhost", out_msg, out_size);
+    /* opt_hosts_add creates the atomic rollback backup automatically */
+    (void)rule_id; (void)target;
+    int ok = opt_hosts_add("127.0.0.1", "localhost", out_msg, out_size);
+    if (ok && out_rb && rb_size > 0) {
+        const char *rb_tag = strstr(out_msg, "rollback=");
+        if (rb_tag) {
+            rb_tag += 9;
+            const char *end = strchr(rb_tag, ')');
+            size_t len = end ? (size_t)(end - rb_tag) : strlen(rb_tag);
+            if (len >= rb_size) len = rb_size - 1;
+            memcpy(out_rb, rb_tag, len);
+            out_rb[len] = '\0';
+        }
+    }
+    return ok;
 }
 
 #if defined(OPT_OS_WINDOWS)
@@ -244,11 +275,19 @@ static void probe_hosts(ProbeLocalFindings *lf) {
     char line[512];
     int has_localhost = 0, active_entries = 0;
     while (fgets(line, sizeof(line), f)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
         char *s = line;
         while (*s == ' ' || *s == '\t') s++;
-        if (*s == '#' || *s == '\n' || *s == '\r' || *s == '\0') continue;
+        if (*s == '\n' || *s == '\r' || *s == '\0') continue;
         active_entries++;
-        if (strstr(s, "localhost")) has_localhost = 1;
+        /* Check exact whitespace-delimited host tokens after IP */
+        char *tok = strtok(s, " \t\r\n");
+        if (tok) {
+            while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
+                if (strcmp(tok, "localhost") == 0) { has_localhost = 1; break; }
+            }
+        }
     }
     fclose(f);
     if (!has_localhost && active_entries > 0) {
@@ -641,30 +680,40 @@ void opt_diag_scan(const OptScanOptions *opts, OptDiagReport *report) {
 
 #if defined(OPT_OS_WINDOWS)
     if (local_opts.max_workers > 1 && runnable_count > 1) {
-        report->parallel_workers = local_opts.max_workers;
-        HANDLE handles[OPT_MAX_PROBES];
-        int hcount = 0;
-        for (int k = 0; k < runnable_count; k++) {
-            HANDLE h = CreateThread(NULL, 0, win_probe_worker, &ctxs[runnable_idx[k]], 0, NULL);
-            if (h) handles[hcount++] = h;
-            else win_probe_worker(&ctxs[runnable_idx[k]]);
-        }
-        if (hcount > 0) {
-            WaitForMultipleObjects((DWORD)hcount, handles, TRUE, 30000);
-            for (int h = 0; h < hcount; h++) CloseHandle(handles[h]);
+        int batch_limit = local_opts.max_workers < runnable_count ? local_opts.max_workers : runnable_count;
+        report->parallel_workers = batch_limit;
+        for (int offset = 0; offset < runnable_count; offset += batch_limit) {
+            HANDLE handles[OPT_MAX_PROBES];
+            int hcount = 0;
+            int end = offset + batch_limit;
+            if (end > runnable_count) end = runnable_count;
+            for (int k = offset; k < end; k++) {
+                HANDLE h = CreateThread(NULL, 0, win_probe_worker, &ctxs[runnable_idx[k]], 0, NULL);
+                if (h) handles[hcount++] = h;
+                else win_probe_worker(&ctxs[runnable_idx[k]]);
+            }
+            if (hcount > 0) {
+                WaitForMultipleObjects((DWORD)hcount, handles, TRUE, INFINITE);
+                for (int h = 0; h < hcount; h++) CloseHandle(handles[h]);
+            }
         }
     } else
 #elif defined(OPT_OS_POSIX)
     if (local_opts.max_workers > 1 && runnable_count > 1) {
-        report->parallel_workers = local_opts.max_workers;
-        pthread_t threads[OPT_MAX_PROBES];
-        int started[OPT_MAX_PROBES];
-        for (int k = 0; k < runnable_count; k++) {
-            if (pthread_create(&threads[k], NULL, posix_probe_worker, &ctxs[runnable_idx[k]]) == 0) started[k] = 1;
-            else { started[k] = 0; posix_probe_worker(&ctxs[runnable_idx[k]]); }
-        }
-        for (int k = 0; k < runnable_count; k++) {
-            if (started[k]) pthread_join(threads[k], NULL);
+        int batch_limit = local_opts.max_workers < runnable_count ? local_opts.max_workers : runnable_count;
+        report->parallel_workers = batch_limit;
+        for (int offset = 0; offset < runnable_count; offset += batch_limit) {
+            pthread_t threads[OPT_MAX_PROBES];
+            int started[OPT_MAX_PROBES];
+            int end = offset + batch_limit;
+            if (end > runnable_count) end = runnable_count;
+            for (int k = offset; k < end; k++) {
+                if (pthread_create(&threads[k], NULL, posix_probe_worker, &ctxs[runnable_idx[k]]) == 0) started[k] = 1;
+                else { started[k] = 0; posix_probe_worker(&ctxs[runnable_idx[k]]); }
+            }
+            for (int k = offset; k < end; k++) {
+                if (started[k]) pthread_join(threads[k], NULL);
+            }
         }
     } else
 #endif
@@ -743,12 +792,13 @@ static const char *stat_str(OptFindingStatus s) {
 
 int opt_diag_build_json(const OptDiagReport *r, char *buf, size_t buf_size) {
     if (!r || !buf || buf_size == 0) return 0;
+    buf[0] = '\0';
     const OptPlatformInfo *p = opt_platform_get();
     char e_os[256];
     opt_json_escape(p->os_name, e_os, sizeof(e_os));
 
     size_t pos = 0;
-    pos += (size_t)snprintf(buf + pos, buf_size - pos,
+    buf_appendf(buf, buf_size, &pos,
         "{\n  \"version\": \"%s\",\n  \"generatedAt\": \"%s\",\n"
         "  \"platform\": { \"family\": \"%s\", \"os\": \"%s\", \"arch\": \"%s\", \"elevated\": %s },\n"
         "  \"healthScore\": %d,\n  \"scanDurationMs\": %llu,\n  \"parallelWorkers\": %d,\n"
@@ -767,25 +817,25 @@ int opt_diag_build_json(const OptDiagReport *r, char *buf, size_t buf_size) {
         opt_json_escape(f->evidence, ee, sizeof(ee));
         opt_json_escape(f->recommendation, er, sizeof(er));
         opt_json_escape(f->fix_message, ef, sizeof(ef));
-        pos += (size_t)snprintf(buf + pos, buf_size - pos,
+        buf_appendf(buf, buf_size, &pos,
             "    { \"ruleId\": \"%s\", \"category\": \"%s\", \"scope\": \"%s\", \"severity\": \"%s\", \"status\": \"%s\", "
             "\"title\": \"%s\", \"evidence\": \"%s\", \"recommendation\": \"%s\", \"fixMessage\": \"%s\", \"rollbackId\": \"%s\" }%s\n",
             f->rule_id, f->category, f->scope, sev_str(f->severity), stat_str(f->status),
             et, ee, er, ef, f->rollback_id, (i + 1 < r->finding_count) ? "," : "");
     }
 
-    pos += (size_t)snprintf(buf + pos, buf_size - pos, "  ],\n  \"probeTelemetry\": [\n");
+    buf_appendf(buf, buf_size, &pos, "  ],\n  \"probeTelemetry\": [\n");
     for (int i = 0; i < r->telemetry_count && pos + 256 < buf_size; i++) {
         const OptProbeTelemetry *tm = &r->telemetry[i];
         char en[192], es[192];
         opt_json_escape(tm->name, en, sizeof(en));
         opt_json_escape(tm->skip_reason, es, sizeof(es));
-        pos += (size_t)snprintf(buf + pos, buf_size - pos,
+        buf_appendf(buf, buf_size, &pos,
             "    { \"id\": \"%s\", \"name\": \"%s\", \"executed\": %s, \"durationMs\": %llu, \"findings\": %d, \"skipReason\": \"%s\" }%s\n",
             tm->probe_id, en, tm->executed ? "true" : "false", (unsigned long long)tm->duration_ms,
             tm->findings_count, es, (i + 1 < r->telemetry_count) ? "," : "");
     }
-    pos += (size_t)snprintf(buf + pos, buf_size - pos, "  ]\n}\n");
+    buf_appendf(buf, buf_size, &pos, "  ]\n}\n");
     return (int)pos;
 }
 
@@ -842,8 +892,8 @@ void opt_diag_print_summary(const OptDiagReport *r) {
             printf("[%s] (%s) %s\n", sev_str(f->severity), f->rule_id, f->title);
             if (f->evidence[0]) printf("  Evidence : %s\n", f->evidence);
             printf("  Action   : %s\n", f->recommendation);
-            if (f->fix_message[0]) printf("  Outcome  : %s%s%s\n", f->fix_message,
-                                          f->rollback_id[0] ? " [rollback=" : "", f->rollback_id[0] ? f->rollback_id : "");
+            if (f->fix_message[0]) printf("  Outcome  : %s%s%s%s\n", f->fix_message,
+                                          f->rollback_id[0] ? " [rollback=" : "", f->rollback_id[0] ? f->rollback_id : "", f->rollback_id[0] ? "]" : "");
         }
     }
     printf("\nProbe Telemetry:\n");

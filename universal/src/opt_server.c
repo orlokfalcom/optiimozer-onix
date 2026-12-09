@@ -22,6 +22,7 @@
   #define opt_close_sock closesocket
 #elif defined(OPT_OS_POSIX)
   #include <unistd.h>
+  #include <signal.h>
   #include <sys/types.h>
   #include <sys/socket.h>
   #include <netinet/in.h>
@@ -72,7 +73,8 @@ static const char *EMBEDDED_DASHBOARD_HTML =
 "<div class='card'><h2>Raw / Inspector Output</h2><pre id='rawOut'>Ready.</pre></div>"
 "</main>"
 "<script>"
-"async function api(p){const r=await fetch(p);return r.json();}"
+"async function api(p,post){const r=await fetch(p,post?{method:'POST',headers:{'X-Optimizer-Request':'1'}}:undefined);return r.json();}"
+"function td(t,cls){const el=document.createElement('td');if(cls)el.className=cls;el.textContent=t||'';return el;}"
 "async function init(){const info=await api('/api/info');const hw=await api('/api/hardware');"
 "document.getElementById('osBadge').textContent=info.osName+' ('+info.family+'/'+info.arch+')';"
 "document.getElementById('hwCpu').textContent=hw.cpu+' ('+hw.logicalCores+' cores)';"
@@ -82,40 +84,73 @@ static const char *EMBEDDED_DASHBOARD_HTML =
 "document.getElementById('initPkg').textContent=info.initSystem+' / '+info.packageManager;"
 "document.getElementById('capsMeta').textContent=info.capabilities;}"
 "async function runDiag(dry){document.getElementById('actionMsg').textContent='Running parallel probes...';"
-"const d=await api(dry?'/api/autofix?dry=1':'/api/diagnose');"
+"const d=await api(dry?'/api/autofix?dry=1':'/api/diagnose',false);"
 "document.getElementById('score').textContent=d.healthScore+'/100';"
 "document.getElementById('scanMeta').textContent=d.scanDurationMs+' ms | '+d.parallelWorkers+' workers | '+d.executedProbes+' probes';"
-"const tb=document.getElementById('findingsBody');tb.innerHTML='';"
-"if(!d.findings.length){tb.innerHTML='<tr><td colspan=5>No faults detected.</td></tr>';}"
+"const tb=document.getElementById('findingsBody');tb.replaceChildren();"
+"if(!d.findings.length){const tr=document.createElement('tr');const c=td('No faults detected.');c.colSpan=5;tr.appendChild(c);tb.appendChild(tr);}"
 "else{d.findings.forEach(f=>{const tr=document.createElement('tr');"
-"tr.innerHTML='<td class=\"sev-'+f.severity+'\">'+f.severity+'</td><td>'+f.ruleId+'</td><td>'+f.title+'</td><td>'+f.evidence+'</td><td>'+f.status+'</td>';tb.appendChild(tr);});}"
+"tr.appendChild(td(f.severity,'sev-'+f.severity));tr.appendChild(td(f.ruleId));tr.appendChild(td(f.title));tr.appendChild(td(f.evidence));tr.appendChild(td(f.status));tb.appendChild(tr);});}"
 "document.getElementById('rawOut').textContent=JSON.stringify(d,null,2);document.getElementById('actionMsg').textContent='Done.';}"
-"async function flushDns(){const r=await api('/api/dns/flush');document.getElementById('actionMsg').textContent=r.message;}"
+"async function flushDns(){const r=await api('/api/dns/flush',true);document.getElementById('actionMsg').textContent=r.message||r.error;}"
 "async function loadHosts(){const r=await api('/api/hosts');document.getElementById('rawOut').textContent=JSON.stringify(r,null,2);}"
 "async function loadRollbacks(){const r=await api('/api/rollbacks');document.getElementById('rawOut').textContent=JSON.stringify(r,null,2);}"
 "init();runDiag(false);"
 "</script></body></html>";
 
 #if defined(OPT_OS_WINDOWS) || defined(OPT_OS_POSIX)
+static void send_all(opt_sock_t sock, const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        size_t chunk = len - sent;
+        if (chunk > 16384) chunk = 16384;
+        int n = (int)send(sock, data + sent, (int)chunk, 0);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+}
+
 static void send_http(opt_sock_t client, const char *status, const char *ctype, const char *body, size_t body_len) {
     char header[512];
     int hlen = snprintf(header, sizeof(header),
         "HTTP/1.1 %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %llu\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
         status, ctype, (unsigned long long)body_len);
-    if (hlen > 0) send(client, header, hlen, 0);
-    if (body && body_len > 0) send(client, body, (int)body_len, 0);
+    if (hlen > 0 && (size_t)hlen < sizeof(header)) send_all(client, header, (size_t)hlen);
+    if (body && body_len > 0) send_all(client, body, body_len);
+}
+
+static void set_client_timeouts(opt_sock_t client) {
+#if defined(OPT_OS_WINDOWS)
+    DWORD timeout = 5000;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
+#else
+    struct timeval tv;
+    tv.tv_sec = 5; tv.tv_usec = 0;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+}
+
+static int has_csrf_header(const char *req) {
+    return (strstr(req, "X-Optimizer-Request: 1") != NULL || strstr(req, "x-optimizer-request: 1") != NULL);
 }
 #endif
 
 int opt_server_run(const char *bind_host, int port, int max_requests) {
 #if defined(OPT_OS_WINDOWS) || defined(OPT_OS_POSIX)
     opt_platform_get(); /* ensure WSAStartup on Windows */
+#if defined(OPT_OS_POSIX) && defined(SIGPIPE)
+    signal(SIGPIPE, SIG_IGN);
+#endif
     if (!bind_host || !bind_host[0]) bind_host = "127.0.0.1";
-    if (port <= 0) port = 8765;
+    if (port <= 0 || port > 65535) port = 8765;
 
     opt_sock_t srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv == OPT_INVALID_SOCK) {
@@ -151,13 +186,15 @@ int opt_server_run(const char *bind_host, int port, int max_requests) {
         opt_sock_t client = accept(srv, NULL, NULL);
         if (client == OPT_INVALID_SOCK) break;
         handled++;
+        set_client_timeouts(client);
 
         char req[2048];
-        int n = recv(client, req, (int)sizeof(req) - 1, 0);
+        int n = (int)recv(client, req, (int)sizeof(req) - 1, 0);
         if (n > 0) {
             req[n] = '\0';
             char method[16] = "", path[256] = "";
             sscanf(req, "%15s %255s", method, path);
+            int is_post = (strcmp(method, "POST") == 0);
 
             if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
                 send_http(client, "200 OK", "text/html; charset=utf-8", EMBEDDED_DASHBOARD_HTML, strlen(EMBEDDED_DASHBOARD_HTML));
@@ -168,18 +205,22 @@ int opt_server_run(const char *bind_host, int port, int max_requests) {
                 int len = opt_build_hardware_json(resp, 65536);
                 send_http(client, "200 OK", "application/json", resp, (size_t)len);
             } else if (strcmp(path, "/api/diagnose") == 0 || strncmp(path, "/api/autofix", 12) == 0) {
-                OptScanOptions opts;
-                opt_diag_default_options(&opts);
-                OptDiagReport *rep = (OptDiagReport *)calloc(1, sizeof(OptDiagReport));
-                if (rep) {
-                    opt_diag_scan(&opts, rep);
-                    if (strncmp(path, "/api/autofix", 12) == 0) {
-                        int dry = (strstr(path, "dry=1") != NULL);
-                        opt_diag_autofix(rep, dry, 0);
+                int is_autofix = (strncmp(path, "/api/autofix", 12) == 0);
+                int dry = (strstr(path, "dry=1") != NULL);
+                if (is_autofix && !dry && (!is_post || !has_csrf_header(req))) {
+                    const char *err = "{\"error\":\"post_and_csrf_header_required\"}";
+                    send_http(client, "405 Method Not Allowed", "application/json", err, strlen(err));
+                } else {
+                    OptScanOptions opts;
+                    opt_diag_default_options(&opts);
+                    OptDiagReport *rep = (OptDiagReport *)calloc(1, sizeof(OptDiagReport));
+                    if (rep) {
+                        opt_diag_scan(&opts, rep);
+                        if (is_autofix) opt_diag_autofix(rep, dry, 0);
+                        int len = opt_diag_build_json(rep, resp, 65536);
+                        send_http(client, "200 OK", "application/json", resp, (size_t)len);
+                        free(rep);
                     }
-                    int len = opt_diag_build_json(rep, resp, 65536);
-                    send_http(client, "200 OK", "application/json", resp, (size_t)len);
-                    free(rep);
                 }
             } else if (strcmp(path, "/api/hosts") == 0) {
                 opt_hosts_list(resp, 65536, 1);
@@ -188,11 +229,18 @@ int opt_server_run(const char *bind_host, int port, int max_requests) {
                 opt_rollback_list(resp, 65536, 1);
                 send_http(client, "200 OK", "application/json", resp, strlen(resp));
             } else if (strcmp(path, "/api/dns/flush") == 0) {
-                char msg[256], emsg[384];
-                int ok = opt_flush_dns(msg, sizeof(msg));
-                opt_json_escape(msg, emsg, sizeof(emsg));
-                int len = snprintf(resp, 65536, "{\"ok\":%s,\"message\":\"%s\"}", ok ? "true" : "false", emsg);
-                send_http(client, "200 OK", "application/json", resp, (size_t)len);
+                if (!is_post || !has_csrf_header(req)) {
+                    const char *err = "{\"error\":\"post_and_csrf_header_required\"}";
+                    send_http(client, "405 Method Not Allowed", "application/json", err, strlen(err));
+                } else {
+                    char msg[256], emsg[384];
+                    int ok = opt_flush_dns(msg, sizeof(msg));
+                    opt_json_escape(msg, emsg, sizeof(emsg));
+                    int len = snprintf(resp, 65536, "{\"ok\":%s,\"message\":\"%s\"}", ok ? "true" : "false", emsg);
+                    if (len < 0) len = 0;
+                    if (len >= 65536) len = 65535;
+                    send_http(client, "200 OK", "application/json", resp, (size_t)len);
+                }
             } else {
                 const char *nf = "{\"error\":\"not_found\"}";
                 send_http(client, "404 Not Found", "application/json", nf, strlen(nf));

@@ -132,7 +132,7 @@ namespace Optimizer {
             using (Process p = new Process())
             {
                 p.StartInfo.FileName = File.Exists("/bin/sh") ? "/bin/sh" : "sh";
-                p.StartInfo.Arguments = "-c \"" + command.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+                p.StartInfo.Arguments = "-c '" + command.Replace("'", "'\\''") + "'";
                 p.StartInfo.CreateNoWindow = true;
                 p.StartInfo.UseShellExecute = false;
                 p.StartInfo.RedirectStandardOutput = true;
@@ -194,20 +194,26 @@ namespace Optimizer {
         public bool SetDnsServers(string interfaceName, string[] ipv4, string[] ipv6, CancellationToken cancellationToken)
         {
             List<string> servers = new List<string>();
-            if (ipv4 != null) servers.AddRange(ipv4);
-            if (ipv6 != null) servers.AddRange(ipv6);
+            if (ipv4 != null)
+            {
+                foreach (string s in ipv4) if (IsValidIpToken(s)) servers.Add(s.Trim());
+            }
+            if (ipv6 != null)
+            {
+                foreach (string s in ipv6) if (IsValidIpToken(s)) servers.Add(s.Trim());
+            }
             if (servers.Count == 0) return false;
 
-            if (_family == PlatformFamily.MacOS && !string.IsNullOrWhiteSpace(interfaceName))
+            string safeIf = SanitizeInterfaceName(interfaceName);
+            if (_family == PlatformFamily.MacOS && !string.IsNullOrWhiteSpace(safeIf))
             {
                 string joined = string.Join(" ", servers);
-                return RunShellCommand("networksetup -setdnsservers \"" + interfaceName.Replace("\"", "") + "\" " + joined, 15000, cancellationToken).Succeeded;
+                return RunShellCommand("networksetup -setdnsservers \"" + safeIf + "\" " + joined, 15000, cancellationToken).Succeeded;
             }
 
-            if (_family == PlatformFamily.Linux && CommandExists("nmcli") && !string.IsNullOrWhiteSpace(interfaceName))
+            if (_family == PlatformFamily.Linux && CommandExists("nmcli") && !string.IsNullOrWhiteSpace(safeIf))
             {
                 string joined = string.Join(" ", servers);
-                string safeIf = interfaceName.Replace("\"", "");
                 return RunShellCommand("nmcli con mod \"" + safeIf + "\" ipv4.dns \"" + joined + "\" && nmcli con up \"" + safeIf + "\"", 20000, cancellationToken).Succeeded;
             }
 
@@ -231,12 +237,12 @@ namespace Optimizer {
 
         public bool ResetDnsToAutomatic(string interfaceName, CancellationToken cancellationToken)
         {
-            if (_family == PlatformFamily.MacOS && !string.IsNullOrWhiteSpace(interfaceName))
-                return RunShellCommand("networksetup -setdnsservers \"" + interfaceName.Replace("\"", "") + "\" Empty", 15000, cancellationToken).Succeeded;
+            string safeIf = SanitizeInterfaceName(interfaceName);
+            if (_family == PlatformFamily.MacOS && !string.IsNullOrWhiteSpace(safeIf))
+                return RunShellCommand("networksetup -setdnsservers \"" + safeIf + "\" Empty", 15000, cancellationToken).Succeeded;
 
-            if (_family == PlatformFamily.Linux && CommandExists("nmcli") && !string.IsNullOrWhiteSpace(interfaceName))
+            if (_family == PlatformFamily.Linux && CommandExists("nmcli") && !string.IsNullOrWhiteSpace(safeIf))
             {
-                string safeIf = interfaceName.Replace("\"", "");
                 return RunShellCommand("nmcli con mod \"" + safeIf + "\" ipv4.ignore-auto-dns no ipv4.dns \"\" && nmcli con up \"" + safeIf + "\"", 20000, cancellationToken).Succeeded;
             }
             return false;
@@ -385,6 +391,25 @@ namespace Optimizer {
                     sb.Append(ch);
             }
             return sb.ToString();
+        }
+
+        static string SanitizeInterfaceName(string iface)
+        {
+            if (string.IsNullOrWhiteSpace(iface)) return string.Empty;
+            StringBuilder sb = new StringBuilder(iface.Length);
+            foreach (char ch in iface.Trim())
+            {
+                if (char.IsLetterOrDigit(ch) || ch == ' ' || ch == '-' || ch == '_' || ch == '.')
+                    sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        static bool IsValidIpToken(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            System.Net.IPAddress parsed;
+            return System.Net.IPAddress.TryParse(value.Trim(), out parsed);
         }
 
         static void ParsePidLines(string output, List<int> pids)

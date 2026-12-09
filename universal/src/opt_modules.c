@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#include <ctype.h>
 
 #if defined(OPT_OS_WINDOWS)
   #ifndef WIN32_LEAN_AND_MEAN
@@ -29,17 +31,74 @@ static void s_copy(char *dst, size_t sz, const char *src) {
     dst[n] = '\0';
 }
 
+static void buf_appendf(char *buf, size_t buf_size, size_t *pos, const char *fmt, ...) {
+    if (!buf || !pos || *pos >= buf_size) return;
+    size_t rem = buf_size - *pos;
+    if (rem <= 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *pos, rem, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    if ((size_t)n >= rem) *pos = buf_size - 1;
+    else *pos += (size_t)n;
+}
+
+static int is_safe_path_arg(const char *p) {
+    if (!p || !p[0] || strlen(p) > 400) return 0;
+    for (const char *c = p; *c; c++) {
+        if (*c == '\"' || *c == '\'' || *c == ';' || *c == '|' || *c == '&' ||
+            *c == '`' || *c == '$' || *c == '\n' || *c == '\r' || *c == '<' || *c == '>') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int is_safe_host_token(const char *s) {
+    if (!s || !s[0] || strlen(s) > 253) return 0;
+    for (const char *c = s; *c; c++) {
+        unsigned char ch = (unsigned char)*c;
+        if (!(isalnum(ch) || ch == '.' || ch == '-' || ch == '_' || ch == ':')) return 0;
+    }
+    return 1;
+}
+
+static int ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+/* Exact whitespace-delimited hostname token match (ignores # comments) */
+static int hosts_line_has_domain(const char *line, const char *domain) {
+    char copy[512];
+    s_copy(copy, sizeof(copy), line);
+    char *hash = strchr(copy, '#');
+    if (hash) *hash = '\0';
+    char *tok = strtok(copy, " \t\r\n");
+    if (!tok) return 0; /* IP token */
+    while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
+        if (ascii_ieq(tok, domain)) return 1;
+    }
+    return 0;
+}
+
 /* ============================================================================
  * HOSTS FILE MODULE
  * ========================================================================== */
 int opt_hosts_list(char *out_buf, size_t buf_size, int as_json) {
+    if (!out_buf || buf_size == 0) return 0;
+    out_buf[0] = '\0';
     const OptPlatformInfo *p = opt_platform_get();
     FILE *f = fopen(p->hosts_path, "r");
     size_t pos = 0;
-    if (as_json) pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "{\"path\":\"");
     if (as_json) {
         char ep[512]; opt_json_escape(p->hosts_path, ep, sizeof(ep));
-        pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "%s\",\"entries\":[", ep);
+        buf_appendf(out_buf, buf_size, &pos, "{\"path\":\"%s\",\"entries\":[", ep);
     }
     int count = 0;
     if (f) {
@@ -52,22 +111,25 @@ int opt_hosts_list(char *out_buf, size_t buf_size, int as_json) {
             while (len > 0 && (s[len - 1] == '\r' || s[len - 1] == '\n')) s[--len] = '\0';
             if (as_json) {
                 char el[600]; opt_json_escape(s, el, sizeof(el));
-                pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "%s\"%s\"", count > 0 ? "," : "", el);
+                buf_appendf(out_buf, buf_size, &pos, "%s\"%s\"", count > 0 ? "," : "", el);
             } else {
-                pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "%s\n", s);
+                buf_appendf(out_buf, buf_size, &pos, "%s\n", s);
             }
             count++;
             if (pos + 256 >= buf_size) break;
         }
         fclose(f);
     }
-    if (as_json) snprintf(out_buf + pos, buf_size - pos, "]}");
+    if (as_json) buf_appendf(out_buf, buf_size, &pos, "]}");
     else if (count == 0) snprintf(out_buf, buf_size, "No active hosts entries in %s.\n", p->hosts_path);
     return count;
 }
 
 int opt_hosts_add(const char *ip, const char *domain, char *msg, size_t msg_size) {
-    if (!ip || !domain || !ip[0] || !domain[0]) { s_copy(msg, msg_size, "IP and domain required."); return 0; }
+    if (!is_safe_host_token(ip) || !is_safe_host_token(domain)) {
+        s_copy(msg, msg_size, "Valid IP and domain required.");
+        return 0;
+    }
     const OptPlatformInfo *p = opt_platform_get();
     char rb[64] = "";
     opt_rollback_backup_file("HOSTS_ADD", p->hosts_path, rb, sizeof(rb));
@@ -80,14 +142,14 @@ int opt_hosts_add(const char *ip, const char *domain, char *msg, size_t msg_size
         long fsz = ftell(in);
         fseek(in, 0, SEEK_SET);
         if (fsz > 0 && fsz < 4 * 1024 * 1024) {
-            buf = (char *)malloc((size_t)fsz + 256);
+            buf = (char *)malloc((size_t)fsz + 320);
             if (buf) sz = fread(buf, 1, (size_t)fsz, in);
         }
         fclose(in);
     }
     if (!buf) { buf = (char *)malloc(512); if (!buf) return 0; sz = 0; }
-    int extra = snprintf(buf + sz, 250, "%s%s %s\n", (sz > 0 && buf[sz - 1] != '\n') ? "\n" : "", ip, domain);
-    int ok = (extra > 0) ? opt_atomic_write(p->hosts_path, buf, sz + (size_t)extra) : 0;
+    int extra = snprintf(buf + sz, 300, "%s%s %s\n", (sz > 0 && buf[sz - 1] != '\n') ? "\n" : "", ip, domain);
+    int ok = (extra > 0 && extra < 300) ? opt_atomic_write(p->hosts_path, buf, sz + (size_t)extra) : 0;
     free(buf);
     if (ok) snprintf(msg, msg_size, "Added '%s %s' to %s (rollback=%s).", ip, domain, p->hosts_path, rb);
     else snprintf(msg, msg_size, "Failed to update %s (elevation required).", p->hosts_path);
@@ -95,7 +157,7 @@ int opt_hosts_add(const char *ip, const char *domain, char *msg, size_t msg_size
 }
 
 int opt_hosts_remove(const char *domain, char *msg, size_t msg_size) {
-    if (!domain || !domain[0]) { s_copy(msg, msg_size, "Domain required."); return 0; }
+    if (!is_safe_host_token(domain)) { s_copy(msg, msg_size, "Valid domain required."); return 0; }
     const OptPlatformInfo *p = opt_platform_get();
     FILE *in = fopen(p->hosts_path, "r");
     if (!in) { s_copy(msg, msg_size, "Cannot read hosts file."); return 0; }
@@ -108,7 +170,7 @@ int opt_hosts_remove(const char *domain, char *msg, size_t msg_size) {
     char line[512];
     int removed = 0;
     while (fgets(line, sizeof(line), in)) {
-        if (line[0] != '#' && strstr(line, domain) != NULL) { removed++; continue; }
+        if (hosts_line_has_domain(line, domain)) { removed++; continue; }
         size_t l = strlen(line);
         if (len + l + 1 > cap) {
             cap *= 2;
@@ -184,14 +246,18 @@ int opt_cleaner_run(int execute_delete, OptCleanStats *stats) {
  * FILE LOCKS / STARTUP / SERVICES LISTERS
  * ========================================================================== */
 int opt_locks_inspect(const char *target_path, char *out_buf, size_t buf_size, int as_json) {
-    if (!target_path || !target_path[0]) { s_copy(out_buf, buf_size, "Path required."); return 0; }
+    if (!is_safe_path_arg(target_path)) {
+        if (as_json) s_copy(out_buf, buf_size, "{\"error\":\"invalid_path\"}");
+        else s_copy(out_buf, buf_size, "Invalid or unsafe target path.");
+        return 0;
+    }
     OptCommandResult r;
 #if defined(OPT_OS_WINDOWS)
-    char cmd[512];
+    char cmd[640];
     snprintf(cmd, sizeof(cmd), "powershell -NoProfile -Command \"Get-Process | Where-Object { $_.Path -eq '%s' } | Select-Object -Property Id,ProcessName\"", target_path);
     opt_run_cmd(cmd, &r);
 #elif defined(OPT_OS_POSIX)
-    char cmd[512];
+    char cmd[640];
     snprintf(cmd, sizeof(cmd), "lsof \"%s\" 2>/dev/null || fuser -v \"%s\" 2>&1", target_path, target_path);
     opt_run_cmd(cmd, &r);
 #else
@@ -199,8 +265,11 @@ int opt_locks_inspect(const char *target_path, char *out_buf, size_t buf_size, i
     s_copy(r.output, sizeof(r.output), "File lock inspection unsupported on bare target.");
 #endif
     if (as_json) {
-        char eo[4096]; opt_json_escape(r.output, eo, sizeof(eo));
-        snprintf(out_buf, buf_size, "{\"target\":\"%s\",\"output\":\"%s\"}", target_path, eo);
+        char ep[600], eo[4096];
+        opt_json_escape(target_path, ep, sizeof(ep));
+        opt_json_escape(r.output, eo, sizeof(eo));
+        size_t pos = 0;
+        buf_appendf(out_buf, buf_size, &pos, "{\"target\":\"%s\",\"output\":\"%s\"}", ep, eo);
     } else {
         s_copy(out_buf, buf_size, r.output[0] ? r.output : "No locking processes reported.");
     }
@@ -221,7 +290,8 @@ int opt_startup_list(char *out_buf, size_t buf_size, int as_json) {
 #endif
     if (as_json) {
         char eo[4096]; opt_json_escape(r.output, eo, sizeof(eo));
-        snprintf(out_buf, buf_size, "{\"startup\":\"%s\"}", eo);
+        size_t pos = 0;
+        buf_appendf(out_buf, buf_size, &pos, "{\"startup\":\"%s\"}", eo);
     } else {
         s_copy(out_buf, buf_size, r.output[0] ? r.output : "No startup entries found.");
     }
@@ -242,7 +312,8 @@ int opt_services_list(char *out_buf, size_t buf_size, int as_json) {
 #endif
     if (as_json) {
         char eo[4096]; opt_json_escape(r.output, eo, sizeof(eo));
-        snprintf(out_buf, buf_size, "{\"services\":\"%s\"}", eo);
+        size_t pos = 0;
+        buf_appendf(out_buf, buf_size, &pos, "{\"services\":\"%s\"}", eo);
     } else {
         s_copy(out_buf, buf_size, r.output[0] ? r.output : "No services listed.");
     }
@@ -253,16 +324,19 @@ int opt_services_list(char *out_buf, size_t buf_size, int as_json) {
  * INFO / HARDWARE JSON BUILDERS & UNIVERSAL TEMPLATE RUNNER
  * ========================================================================== */
 int opt_build_info_json(char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return 0;
     const OptPlatformInfo *p = opt_platform_get();
-    char caps[512], e_os[256], e_k[256], e_hosts[320], e_data[320], e_tmp[320];
+    char caps[512], e_os[256], e_k[256], e_host[256], e_hosts[320], e_data[320], e_tmp[320];
     opt_capabilities_to_str(p->capabilities, caps, sizeof(caps));
     opt_json_escape(p->os_name, e_os, sizeof(e_os));
     opt_json_escape(p->kernel, e_k, sizeof(e_k));
+    opt_json_escape(p->hostname, e_host, sizeof(e_host));
     opt_json_escape(p->hosts_path, e_hosts, sizeof(e_hosts));
     opt_json_escape(p->data_dir, e_data, sizeof(e_data));
     opt_json_escape(p->temp_dir, e_tmp, sizeof(e_tmp));
 
-    return snprintf(buf, buf_size,
+    size_t pos = 0;
+    buf_appendf(buf, buf_size, &pos,
         "{\n"
         "  \"version\": \"%s\",\n"
         "  \"family\": \"%s\",\n"
@@ -282,18 +356,21 @@ int opt_build_info_json(char *buf, size_t buf_size) {
         "  \"tempDir\": \"%s\",\n"
         "  \"capabilities\": \"%s\"\n"
         "}\n",
-        OPT_VERSION, p->family_name, e_os, e_k, p->arch, p->hostname, p->cpu_cores,
+        OPT_VERSION, p->family_name, e_os, e_k, p->arch, e_host, p->cpu_cores,
         p->is_64bit ? "true" : "false", p->is_elevated ? "true" : "false",
         p->is_container ? "true" : "false", p->case_sensitive_fs ? "true" : "false",
         p->init_system, p->pkg_manager, e_hosts, e_data, e_tmp, caps);
+    return (int)pos;
 }
 
 int opt_build_hardware_json(char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return 0;
     OptHardwareInfo hw;
     opt_platform_get_hardware(&hw);
     char e_cpu[256];
     opt_json_escape(hw.cpu_brand, e_cpu, sizeof(e_cpu));
-    return snprintf(buf, buf_size,
+    size_t pos = 0;
+    buf_appendf(buf, buf_size, &pos,
         "{\n"
         "  \"cpu\": \"%s\",\n"
         "  \"logicalCores\": %d,\n"
@@ -308,9 +385,12 @@ int opt_build_hardware_json(char *buf, size_t buf_size) {
         (unsigned long long)hw.ram_total_mb, (unsigned long long)hw.ram_avail_mb,
         (unsigned long long)hw.disk_total_gb, (unsigned long long)hw.disk_free_gb,
         hw.disk_free_pct, (unsigned long long)hw.uptime_sec);
+    return (int)pos;
 }
 
 int opt_apply_template(const char *template_path, int dry_run, char *out_buf, size_t buf_size) {
+    if (!out_buf || buf_size == 0) return 0;
+    out_buf[0] = '\0';
     if (!template_path || !opt_file_exists(template_path)) {
         s_copy(out_buf, buf_size, "Template file not found.");
         return 0;
@@ -329,14 +409,14 @@ int opt_apply_template(const char *template_path, int dry_run, char *out_buf, si
     int flush_dns = (strstr(raw, "\"FlushCache\": true") != NULL || strstr(raw, "\"FlushCache\":true") != NULL);
 
     size_t pos = 0;
-    pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "Template: %s (dryRun=%s)\n",
-                            template_path, effective_dry ? "true" : "false");
+    buf_appendf(out_buf, buf_size, &pos, "Template: %s (dryRun=%s)\n",
+                template_path, effective_dry ? "true" : "false");
     if (flush_dns) {
-        if (effective_dry) pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "  [DRY-RUN] Would flush OS DNS cache.\n");
+        if (effective_dry) buf_appendf(out_buf, buf_size, &pos, "  [DRY-RUN] Would flush OS DNS cache.\n");
         else {
             char m[128];
             opt_flush_dns(m, sizeof(m));
-            pos += (size_t)snprintf(out_buf + pos, buf_size - pos, "  [DNS] %s\n", m);
+            buf_appendf(out_buf, buf_size, &pos, "  [DNS] %s\n", m);
         }
     }
     if (run_diag) {
@@ -346,7 +426,7 @@ int opt_apply_template(const char *template_path, int dry_run, char *out_buf, si
         if (rep) {
             opt_diag_scan(&opts, rep);
             int fx = auto_fix ? opt_diag_autofix(rep, effective_dry, 0) : 0;
-            pos += (size_t)snprintf(out_buf + pos, buf_size - pos,
+            buf_appendf(out_buf, buf_size, &pos,
                 "  [DIAG] Score=%d/100, Duration=%llu ms, Findings=%d, AutoFix=%d\n",
                 rep->health_score, (unsigned long long)rep->scan_duration_ms, rep->finding_count, fx);
             free(rep);
