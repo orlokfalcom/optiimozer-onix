@@ -2321,8 +2321,8 @@ namespace Optimizer {
                             token =>
                             {
                                 RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_WIN_TLS12_DISABLED", "Re-enable SCHANNEL TLS 1.2 Client");
-                                RollbackManager.CaptureRegistryValue(snap, RegistryHive.LocalMachine, subKey, "Enabled");
-                                RollbackManager.CaptureRegistryValue(snap, RegistryHive.LocalMachine, subKey, "DisabledByDefault");
+                                RollbackManager.CaptureRegistryValue(snap, true, subKey, "Enabled");
+                                RollbackManager.CaptureRegistryValue(snap, true, subKey, "DisabledByDefault");
                                 RollbackManager.CommitSnapshot(snap);
 
                                 using (RegistryKey w = Registry.LocalMachine.CreateSubKey(subKey))
