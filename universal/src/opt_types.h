@@ -272,6 +272,8 @@ int opt_cmd_cleaner(const OptPlatformInfo *info, int argc, char **argv, int as_j
 int opt_cmd_locks(const OptPlatformInfo *info, int argc, char **argv, int as_json);
 int opt_cmd_ping(const OptPlatformInfo *info, int argc, char **argv, int as_json);
 int opt_cmd_apply(const OptPlatformInfo *info, const char *template_path, int as_json, int dry_run);
+void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, int as_json, OptBuf *out);
+int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int as_json);
 
 /* Interactive ANSI TUI (opt_tui.c) */
 int opt_run_tui(const OptPlatformInfo *info);

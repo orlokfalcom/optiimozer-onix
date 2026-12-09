@@ -11,15 +11,15 @@ using System.Windows.Forms;
 
 namespace Optimizer {
     public sealed partial class MainForm {
-        enum DiagViewMode { All, Critical, AutoFixable, Fixed, Telemetry, Fleet, RuntimeLog }
+        enum DiagViewMode { All, Critical, AutoFixable, Fixed, Telemetry, Essentials, Fleet, RuntimeLog }
 
         TabPage diagnosticsTab;
         ToolStripMenuItem trayDiagnostics;
         CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
         StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
         FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
-        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
-        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterFleet, _diagFilterRuntime, _diagToggleSelect;
+        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterEssentials, _diagFilterFleet, _diagFilterRuntime, _diagToggleSelect;
         TextBox _diagSearch;
         BusyBar _diagBusy;
         FaultList _diagFaultList;
@@ -27,6 +27,7 @@ namespace Optimizer {
 
         DiagnosticReport _diagLastReport;
         FleetReport _diagLastFleetReport;
+        OsEssentialsReport _diagLastEssentials;
         EmbeddedDashboardServer _embeddedServer;
         readonly List<FaultFinding> _diagAllFindings = new List<FaultFinding>();
         CancellationTokenSource _diagCts;
@@ -72,9 +73,10 @@ namespace Optimizer {
             _diagExportBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagWebServerBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagFleetScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
-            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn });
+            _diagEssentialsBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn });
 
-            // Findings / Telemetry / Fleet / Runtime Log Card
+            // Findings / Telemetry / Essentials / Fleet / Runtime Log Card
             _diagListCard = NewCard(diagnosticsTab);
             _diagListCap = NewLabel(_diagListCard, 11f, Typography.Weight.Semibold, LabelTone.Primary);
             _diagCount = NewLabel(_diagListCard, 9f, Typography.Weight.Regular, LabelTone.Secondary);
@@ -84,6 +86,7 @@ namespace Optimizer {
             _diagFilterAuto = NewLink(_diagListCard);
             _diagFilterFixed = NewLink(_diagListCard);
             _diagFilterTelemetry = NewLink(_diagListCard);
+            _diagFilterEssentials = NewLink(_diagListCard);
             _diagFilterFleet = NewLink(_diagListCard);
             _diagFilterRuntime = NewLink(_diagListCard);
             _diagToggleSelect = NewLink(_diagListCard);
@@ -113,6 +116,7 @@ namespace Optimizer {
             _diagExportBtn.Click += (s, e) => ExportDiagnosticsReport();
             _diagWebServerBtn.Click += (s, e) => ToggleEmbeddedDashboardServer();
             _diagFleetScanBtn.Click += async (s, e) => await RunFleetOrchestrationDialogAsync();
+            _diagEssentialsBtn.Click += async (s, e) => await RunOsEssentialsAdvisorAsync();
             _diagClearRuntimeBtn.Click += (s, e) => { SelfHealingEngine.ClearIncidents(); RefreshDiagnosticsRuntimeList(); UpdateDiagnosticsStats(); };
 
             _diagFilterAll.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.All);
@@ -120,6 +124,7 @@ namespace Optimizer {
             _diagFilterAuto.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.AutoFixable);
             _diagFilterFixed.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fixed);
             _diagFilterTelemetry.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Telemetry);
+            _diagFilterEssentials.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Essentials);
             _diagFilterFleet.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fleet);
             _diagFilterRuntime.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.RuntimeLog);
             _diagToggleSelect.LinkClicked += (s, e) =>
@@ -225,6 +230,7 @@ namespace Optimizer {
                 ? T("diagStopWebApi", "Stop Web API")
                 : T("diagStartWebApi", "Start Web API");
             _diagFleetScanBtn.Text = T("diagFleetScan", "Fleet Scan");
+            _diagEssentialsBtn.Text = T("diagOsEssentials", "OS Essentials");
             _diagFixSingleBtn.Text = T("diagFixThis", "Fix This Issue");
             _diagClearRuntimeBtn.Text = T("diagClearHistory", "Clear History");
 
@@ -232,21 +238,24 @@ namespace Optimizer {
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
                 : (_diagMode == DiagViewMode.Telemetry
                     ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
-                    : (_diagMode == DiagViewMode.Fleet
-                        ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
-                        : T("diagFindingsCap", "Detected System & Application Faults")));
+                    : (_diagMode == DiagViewMode.Essentials
+                        ? T("diagEssentialsCap", "OS Essential Apps & System Readiness Advisor")
+                        : (_diagMode == DiagViewMode.Fleet
+                            ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
+                            : T("diagFindingsCap", "Detected System & Application Faults"))));
             _diagFilterAll.Text = T("diagFilterAll", "All");
             _diagFilterCrit.Text = T("diagFilterCritical", "Critical");
             _diagFilterAuto.Text = T("diagFilterAutoFix", "Auto-Fixable");
             _diagFilterFixed.Text = T("diagFilterFixed", "Fixed");
             _diagFilterTelemetry.Text = T("diagFilterTelemetry", "Telemetry");
+            _diagFilterEssentials.Text = T("diagFilterEssentials", "OS Essentials");
             _diagFilterFleet.Text = T("diagFilterFleet", "Fleet");
             _diagFilterRuntime.Text = T("diagFilterRuntime", "Runtime Self-Healing");
             _diagToggleSelect.Text = T("diagSelectAll", "Toggle selection");
 
             SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 29 parallel capability-gated probes across your OS and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 36 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
 
             _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
@@ -257,7 +266,7 @@ namespace Optimizer {
         void SetDiagViewMode(DiagViewMode mode)
         {
             _diagMode = mode;
-            bool listView = mode == DiagViewMode.RuntimeLog || mode == DiagViewMode.Telemetry || mode == DiagViewMode.Fleet;
+            bool listView = mode == DiagViewMode.RuntimeLog || mode == DiagViewMode.Telemetry || mode == DiagViewMode.Essentials || mode == DiagViewMode.Fleet;
             _diagFaultList.Visible = !listView;
             _diagToggleSelect.Visible = !listView;
             _diagSearch.Visible = !listView;
@@ -269,9 +278,11 @@ namespace Optimizer {
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
                 : (mode == DiagViewMode.Telemetry
                     ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
-                    : (mode == DiagViewMode.Fleet
-                        ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
-                        : T("diagFindingsCap", "Detected System & Application Faults")));
+                    : (mode == DiagViewMode.Essentials
+                        ? T("diagEssentialsCap", "OS Essential Apps & System Readiness Advisor")
+                        : (mode == DiagViewMode.Fleet
+                            ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
+                            : T("diagFindingsCap", "Detected System & Application Faults"))));
 
             if (mode == DiagViewMode.RuntimeLog)
             {
@@ -282,6 +293,11 @@ namespace Optimizer {
             {
                 RefreshDiagnosticsTelemetryList();
             }
+            else if (mode == DiagViewMode.Essentials)
+            {
+                if (_diagLastEssentials == null) _diagLastEssentials = OsEssentialsAdvisor.AnalyzeCurrentOs();
+                RefreshDiagnosticsEssentialsList();
+            }
             else if (mode == DiagViewMode.Fleet)
             {
                 RefreshDiagnosticsFleetList();
@@ -291,6 +307,89 @@ namespace Optimizer {
                 ApplyDiagnosticsFilter();
             }
             LayoutDiagnosticsTab();
+        }
+
+        void RefreshDiagnosticsEssentialsList()
+        {
+            if (_diagRuntimeList == null) return;
+            _diagRuntimeList.BeginUpdate();
+            _diagRuntimeList.Items.Clear();
+            if (_diagLastEssentials == null || _diagLastEssentials.Apps == null || _diagLastEssentials.Apps.Count == 0)
+            {
+                _diagMetricsLbl.Text = T("diagEssentialsHint", "Click \"OS Essentials\" to inspect any OS and list all required apps & runtimes.");
+                _diagRuntimeList.Items.Add(T("diagNoEssentials", "No OS essentials analysis executed yet."));
+                _diagCount.Text = "0 apps";
+            }
+            else
+            {
+                _diagMetricsLbl.Text = string.Format(CultureInfo.InvariantCulture,
+                    "OS: {0} ({1})  |  Pkg: {2}  |  Readiness: {3}% ({4}/{5} installed, {6} critical missing)",
+                    _diagLastEssentials.PlatformFamily, _diagLastEssentials.Architecture, _diagLastEssentials.PackageManager,
+                    _diagLastEssentials.ReadinessScore, _diagLastEssentials.InstalledCount, _diagLastEssentials.TotalEssentials,
+                    _diagLastEssentials.MissingCriticalCount);
+                foreach (OsEssentialApp app in _diagLastEssentials.Apps)
+                {
+                    string tag = app.Installed ? "[INSTALLED]" : "[MISSING]";
+                    string tail = app.Installed ? app.DetectedVia : ("Install: " + app.InstallCommand);
+                    _diagRuntimeList.Items.Add(string.Format(CultureInfo.InvariantCulture,
+                        "{0} ({1}) {2} [{3}] — {4} | {5}",
+                        tag, app.Priority, app.Name, app.Category, app.WhyNeeded, tail));
+                }
+                _diagCount.Text = string.Format(CultureInfo.InvariantCulture, "{0}/{1} ready", _diagLastEssentials.InstalledCount, _diagLastEssentials.TotalEssentials);
+            }
+            _diagRuntimeList.EndUpdate();
+        }
+
+        async Task RunOsEssentialsAdvisorAsync()
+        {
+            if (_diagBusyFlag) return;
+            string selectedOs = "auto";
+            using (Form dlg = new Form())
+            {
+                Palette pal = ThemeManager.Current;
+                dlg.Text = T("diagEssentialsCap", "OS Essential Apps & System Readiness Advisor");
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ClientSize = new Size(Draw.SI(460), Draw.SI(165));
+                dlg.BackColor = pal.WindowBg;
+                dlg.ForeColor = pal.TextPrimary;
+
+                Label lbl = new Label { Text = "Select Operating System to inspect (Auto = Live Host Probe):", Left = Draw.SI(16), Top = Draw.SI(16), Width = Draw.SI(428), ForeColor = pal.TextPrimary };
+                ComboBox cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = Draw.SI(16), Top = Draw.SI(44), Width = Draw.SI(428), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                cmb.Items.AddRange(new object[] { "Auto (Current Live OS)", "Windows", "Linux", "macOS", "FreeBSD", "OpenBSD", "NetBSD", "Android", "Haiku", "DOS", "OS/2", "AmigaOS", "WASI", "Generic POSIX" });
+                cmb.SelectedIndex = 0;
+
+                FluentButton btnAnalyze = new FluentButton { Text = "Inspect OS Essentials", Kind = ButtonKind.Primary, DialogResult = DialogResult.OK, Left = Draw.SI(196), Top = Draw.SI(106), Width = Draw.SI(150), Height = Draw.SI(34) };
+                FluentButton btnCancel = new FluentButton { Text = "Cancel", Kind = ButtonKind.Standard, DialogResult = DialogResult.Cancel, Left = Draw.SI(354), Top = Draw.SI(106), Width = Draw.SI(90), Height = Draw.SI(34) };
+                dlg.Controls.AddRange(new Control[] { lbl, cmb, btnAnalyze, btnCancel });
+                dlg.AcceptButton = btnAnalyze;
+                dlg.CancelButton = btnCancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                selectedOs = cmb.SelectedIndex == 0 ? "auto" : cmb.SelectedItem.ToString();
+            }
+
+            SetDiagBusy(true, "Inspecting OS essentials for " + selectedOs + "...");
+            try
+            {
+                _diagLastEssentials = await Task.Run(() => OsEssentialsAdvisor.AnalyzeOsFamily(selectedOs));
+                SetDiagViewMode(DiagViewMode.Essentials);
+                _diagStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                    "OS Essentials ({0}): {1}/{2} installed ({3}% readiness, {4} critical missing).",
+                    _diagLastEssentials.PlatformFamily, _diagLastEssentials.InstalledCount, _diagLastEssentials.TotalEssentials,
+                    _diagLastEssentials.ReadinessScore, _diagLastEssentials.MissingCriticalCount);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("MainForm.RunOsEssentialsAdvisorAsync", ex.Message, ex.StackTrace);
+                _diagStatus.Text = "OS Essentials error: " + ex.Message;
+            }
+            finally
+            {
+                SetDiagBusy(false);
+            }
         }
 
         void RefreshDiagnosticsFleetList()
@@ -503,8 +602,8 @@ namespace Optimizer {
                 return;
             }
 
-            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 29 parallel diagnostic probes..."));
-            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry) SetDiagViewMode(DiagViewMode.All);
+            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 36 parallel diagnostic probes..."));
+            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Essentials || _diagMode == DiagViewMode.Fleet) SetDiagViewMode(DiagViewMode.All);
 
             _diagCts = new CancellationTokenSource();
             var progress = new Progress<DiagnosticProgress>(p =>
@@ -866,7 +965,7 @@ namespace Optimizer {
             y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
 
             int bh = Draw.SI(34), bgap = Draw.SI(8);
-            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn };
+            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn };
             int bx = pad;
             foreach (FluentButton b in buttons)
             {
@@ -895,7 +994,7 @@ namespace Optimizer {
             y += Draw.SI(28);
 
             // Filter links row
-            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterFleet, _diagFilterRuntime };
+            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterEssentials, _diagFilterFleet, _diagFilterRuntime };
             int fx = pad;
             int linkH = Draw.SI(22);
             foreach (LinkLabel l in filters)
@@ -911,7 +1010,7 @@ namespace Optimizer {
             }
             y += linkH + Draw.SI(8);
 
-            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Fleet)
+            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Essentials || _diagMode == DiagViewMode.Fleet)
             {
                 int clearW = _diagClearRuntimeBtn.Visible ? ButtonWidth(_diagClearRuntimeBtn, Draw.SI(110)) : 0;
                 int clearH = Draw.SI(30);

@@ -177,6 +177,23 @@ static void test_fleet_report_formatting(void)
     OPT_ASSERT(strstr(mb.data, "# Optimizer Universal Fleet Report") != NULL, "fleet Markdown header present");
 }
 
+static void test_os_essentials_advisor(void)
+{
+    OptPlatformInfo info;
+    char jbuf[16384];
+    OptBuf b;
+    static const char *families[] = { "auto", "linux", "macos", "freebsd", "dos" };
+    int i;
+
+    opt_detect_platform(&info);
+    for (i = 0; i < 5; i++) {
+        opt_buf_init(&b, jbuf, sizeof(jbuf));
+        opt_essentials_format(&info, families[i], 1, &b);
+        OPT_ASSERT(!b.truncated && b.data[0] == '{' && b.data[b.len - 1] == '}', "essentials JSON well-formed for OS family");
+        OPT_ASSERT(strstr(b.data, "\"apps\":[") != NULL && strstr(b.data, "\"readinessScore\":") != NULL, "essentials JSON has apps and readinessScore");
+    }
+}
+
 static void test_atomic_write_and_rollback(void)
 {
     OptPlatformInfo info;
@@ -240,6 +257,7 @@ int main(void)
     test_url_and_ssh_security();
     test_diag_diff_and_prometheus();
     test_fleet_report_formatting();
+    test_os_essentials_advisor();
     test_atomic_write_and_rollback();
     test_parallel_diag_and_json();
 

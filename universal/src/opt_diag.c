@@ -807,6 +807,103 @@ static void probe_win_tls_hardening(const OptPlatformInfo *info, OptFinding *out
 }
 #endif
 
+static void probe_pkg_locks(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    (void)info;
+#if OPT_TIER_WIN32
+    {
+        HKEY hk = NULL;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\InProgress", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+            char cmd_out[256];
+            int rc = -1;
+            RegCloseKey(hk);
+            if (opt_run_command("tasklist /FI \"IMAGENAME eq msiexec.exe\" /NH 2>&1", cmd_out, sizeof(cmd_out), &rc) &&
+                !opt_str_istr(cmd_out, "msiexec.exe")) {
+                add_finding(out, cnt, max_out, "PKG_WIN_MSI_STALE_LOCK", "RegistryAndShell", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                    "Stale Windows Installer (MSI) InProgress lock detected",
+                    "A leftover Installer\\InProgress registry key blocks software installations with Error 1618.",
+                    "HKLM\\...\\Installer\\InProgress exists with no active msiexec.exe",
+                    "Remove stale Windows Installer InProgress lock key.");
+            }
+        }
+    }
+#elif OPT_TIER_POSIX
+    {
+        static const char *locks[] = { "/var/lib/dpkg/lock-frontend", "/var/lib/pacman/db.lck", "/var/cache/dnf/metadata_lock.pid" };
+        int i;
+        time_t now = time(NULL);
+        for (i = 0; i < 3; i++) {
+            struct stat st;
+            if (stat(locks[i], &st) == 0 && (now - st.st_mtime) > 1800) {
+                add_finding(out, cnt, max_out, "PKG_POSIX_STALE_LOCK", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+                    "Stale package manager lock file detected",
+                    "An abandoned lock file older than 30 minutes blocks package updates and repairs.",
+                    locks[i],
+                    "Back up and remove stale lock file, then run package manager recovery.");
+                break;
+            }
+        }
+    }
+#endif
+}
+
+#if OPT_TIER_WIN32
+static void probe_win_reg_conflicts(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    HKEY hk = NULL;
+    char buf[512];
+    DWORD sz = sizeof(buf), dw = 0, dwsz = sizeof(dw);
+    (void)info;
+
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, "exefile\\shell\\open\\command", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "", NULL, NULL, (LPBYTE)buf, &sz) == ERROR_SUCCESS && sz > 1) {
+            buf[sizeof(buf) - 1] = '\0';
+            if (opt_str_icmp(buf, "\"%1\" %*") != 0) {
+                add_finding(out, cnt, max_out, "REG_EXE_ASSOCIATION_CORRUPT", "RegistryAndShell", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                    "Corrupted or hijacked .exe Registry association",
+                    "HKCR\\exefile\\shell\\open\\command does not equal '\"%1\" %*', breaking executable launches.",
+                    buf,
+                    "Restore default '\"%1\" %*' executable open command.");
+            }
+        }
+        RegCloseKey(hk);
+    }
+
+    hk = NULL;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        sz = sizeof(buf);
+        buf[0] = '\0';
+        if (RegQueryValueExA(hk, "LoadAppInit_DLLs", NULL, NULL, (LPBYTE)&dw, &dwsz) == ERROR_SUCCESS && dw != 0 &&
+            RegQueryValueExA(hk, "AppInit_DLLs", NULL, NULL, (LPBYTE)buf, &sz) == ERROR_SUCCESS && buf[0] != '\0') {
+            add_finding(out, cnt, max_out, "REG_APPINIT_DLL_CONFLICT", "RegistryAndShell", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                "Active AppInit_DLLs global DLL injection conflict",
+                "Global AppInit_DLLs injection causes app crashes and software conflicts across desktop processes.",
+                buf,
+                "Disable LoadAppInit_DLLs and clear AppInit_DLLs.");
+        }
+        RegCloseKey(hk);
+    }
+}
+#endif
+
+#if OPT_TIER_POSIX
+static void probe_posix_lib_symlinks(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[512];
+    int rc = -1;
+    (void)info;
+    if (opt_dir_exists("/usr/local/bin") &&
+        opt_run_command("find /usr/local/bin -maxdepth 1 -xtype l 2>/dev/null", cmd_out, sizeof(cmd_out), &rc) &&
+        cmd_out[0] != '\0') {
+        add_finding(out, cnt, max_out, "POSIX_BROKEN_SYMLINKS", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+            "Broken executable symlinks in /usr/local/bin",
+            "Dangling symlinks cause command lookup failures and software conflicts.",
+            cmd_out,
+            "Remove broken symlinks from /usr/local/bin.");
+    }
+}
+#endif
+
 /* Heavy probes placed first to maximize I/O overlap in parallel batches */
 static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
@@ -822,6 +919,7 @@ static const OptProbeDef g_probes[] = {
     { "UNI_LOOPBACK", "Localhost Loopback Integrity", OPT_CAP_DNS, 0, probe_loopback_integrity },
     { "UNI_CLOCK", "System Clock & TLS Time Sanity", OPT_CAP_NONE, 0, probe_clock_sanity },
     { "UNI_PROXY_ENV", "Proxy Environment Variables Audit", OPT_CAP_NONE, 0, probe_proxy_env },
+    { "UNI_PKG_LOCKS", "Package Manager & Installer Lock Conflicts", OPT_CAP_FILESYSTEM, 0, probe_pkg_locks },
     { "UNI_PATH", "Environment PATH Hygiene", OPT_CAP_ENV_PATH, 0, probe_env_path },
     { "UNI_PROC", "Process Memory & Handle Pressure", OPT_CAP_NONE, 0, probe_process_pressure },
 #if OPT_TIER_POSIX
@@ -829,6 +927,7 @@ static const OptProbeDef g_probes[] = {
     { "POSIX_RESOLV", "POSIX /etc/resolv.conf Integrity", OPT_CAP_POSIX_RESOLV, 0, probe_posix_resolv },
     { "POSIX_INODES", "POSIX Inode Exhaustion", OPT_CAP_POSIX_INODES, 0, probe_posix_inodes },
     { "POSIX_PERMS", "POSIX World-Writable Critical Files", OPT_CAP_POSIX_PERMS, 0, probe_posix_perms },
+    { "POSIX_SYMLINKS", "POSIX Broken Symlinks & Library Conflicts", OPT_CAP_POSIX_PERMS, 0, probe_posix_lib_symlinks },
 #endif
 #if OPT_TIER_WIN32
     { "WIN_POL", "Windows Policy Lockouts", OPT_CAP_REGISTRY, 0, probe_win_policies },
@@ -836,6 +935,7 @@ static const OptProbeDef g_probes[] = {
     { "WIN_IFEO", "IFEO Hijacks & Winlogon Shell", OPT_CAP_REGISTRY, 0, probe_win_ifeo_shell },
     { "WIN_PROXY", "Windows System Proxy Health", OPT_CAP_REGISTRY, 0, probe_win_proxy },
     { "WIN_TLS", "Windows SCHANNEL TLS 1.2 Hardening", OPT_CAP_REGISTRY, 0, probe_win_tls_hardening },
+    { "WIN_REG_CONF", "Windows Registry Associations & AppInit Conflicts", OPT_CAP_REGISTRY, 0, probe_win_reg_conflicts },
 #endif
     { NULL, NULL, 0, 0, NULL }
 };
@@ -1151,6 +1251,47 @@ static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
             }
         }
         opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to update SCHANNEL TLS 1.2 key (administrator required).");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "PKG_WIN_MSI_STALE_LOCK") == 0) {
+        if (RegDeleteKeyA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\InProgress") == ERROR_SUCCESS) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Cleared stale Windows Installer InProgress lock.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to clear Installer InProgress lock (administrator required).");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "REG_EXE_ASSOCIATION_CORRUPT") == 0) {
+        HKEY hk = NULL;
+        const char *def_cmd = "\"%1\" %*";
+        if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "exefile\\shell\\open\\command", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            LSTATUS st = RegSetValueExA(hk, "", 0, REG_SZ, (const BYTE *)def_cmd, (DWORD)(strlen(def_cmd) + 1));
+            RegCloseKey(hk);
+            if (st == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Restored default .exe Registry open command.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to restore .exe Registry association.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "REG_APPINIT_DLL_CONFLICT") == 0) {
+        HKEY hk = NULL;
+        DWORD zero = 0;
+        const char *empty = "";
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+            LSTATUS s1 = RegSetValueExA(hk, "LoadAppInit_DLLs", 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+            LSTATUS s2 = RegSetValueExA(hk, "AppInit_DLLs", 0, REG_SZ, (const BYTE *)empty, 1);
+            RegCloseKey(hk);
+            if (s1 == ERROR_SUCCESS && s2 == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Disabled AppInit_DLLs global injection.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to clear AppInit_DLLs.");
         return 0;
     }
 #endif

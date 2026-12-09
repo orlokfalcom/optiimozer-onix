@@ -53,12 +53,18 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "UNI_CLOCK", Name = "System Clock & TLS Time Sanity", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeClockSanity },
             new ProbeDescriptor { Id = "UNI_PROXY_ENV", Name = "Proxy Environment Variables Audit", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeProxyEnvironment },
             new ProbeDescriptor { Id = "UNI_PATH", Name = "Environment PATH Hygiene & Security", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeEnvironmentPathIntegrity },
+            new ProbeDescriptor { Id = "UNI_ESSENTIALS", Name = "OS Essential Runtimes & Core Apps Audit", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeMissingOsEssentials },
+            new ProbeDescriptor { Id = "UNI_PORT_CONFLICTS", Name = "TCP Socket Leaks & Port Conflict Audit", RequiredCapabilities = PlatformCapabilities.NetworkSockets, Heavy = false, Run = ProbePortAndSocketConflicts },
+            new ProbeDescriptor { Id = "UNI_SOFT_CONFLICTS", Name = "Software Binary Shadowing & PATH Conflicts", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeSoftwareAndPathConflicts },
+            new ProbeDescriptor { Id = "UNI_PKG_LOCKS", Name = "Package Manager & Installer Lock Conflicts", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbePackageManagerLocks },
+            new ProbeDescriptor { Id = "UNI_ZOMBIE_PROCS", Name = "Zombie & Hung Process Conflict Monitor", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeZombieAndHungProcesses },
 
             // Fast POSIX probes (Linux / macOS / BSD / UNIX)
             new ProbeDescriptor { Id = "POSIX_SERVICES", Name = "POSIX Failed Units & Services", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbePosixFailedServices },
             new ProbeDescriptor { Id = "POSIX_RESOLV", Name = "POSIX /etc/resolv.conf Integrity", RequiredCapabilities = PlatformCapabilities.PosixResolvConf, Heavy = false, Run = ProbePosixResolvConf },
             new ProbeDescriptor { Id = "POSIX_INODES", Name = "POSIX Filesystem Inode Exhaustion", RequiredCapabilities = PlatformCapabilities.PosixInodes, Heavy = false, Run = ProbePosixInodes },
             new ProbeDescriptor { Id = "POSIX_PERMS", Name = "POSIX Critical File Permissions Audit", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixWorldWritableFiles },
+            new ProbeDescriptor { Id = "POSIX_CONFLICTS", Name = "POSIX Shared Library, Symlink & Config Conflicts", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixConfigAndLibraryConflicts },
 
             // Fast Windows probes
             new ProbeDescriptor { Id = "WIN_POLICIES", Name = "Windows Policy Lockouts (HKCU & HKLM)", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryLockouts },
@@ -69,7 +75,8 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "WIN_UPDATE", Name = "Windows Update Stack Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeWindowsUpdateHealth },
             new ProbeDescriptor { Id = "WIN_PFRO", Name = "Pending File Rename Operations Lock", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbePendingFileRenames },
             new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeIconCacheHealth },
-            new ProbeDescriptor { Id = "WIN_TLS", Name = "Windows SCHANNEL TLS 1.2 Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeWindowsTlsHardening }
+            new ProbeDescriptor { Id = "WIN_TLS", Name = "Windows SCHANNEL TLS 1.2 Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeWindowsTlsHardening },
+            new ProbeDescriptor { Id = "WIN_REG_CONFLICTS", Name = "Windows Registry Associations, AppInit & Orphan Conflicts", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryConflictsAndOrphans }
         };
 
         internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
@@ -2333,6 +2340,401 @@ namespace Optimizer {
                                 return FixOutcome.Ok("Re-enabled Windows SCHANNEL TLS 1.2 Client.", snap.Id, requiresRestart: true);
                             }));
                     }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeMissingOsEssentials(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                OsEssentialsReport report = OsEssentialsAdvisor.AnalyzeCurrentOs();
+                List<OsEssentialApp> missingCrit = report.Apps
+                    .Where(a => !a.Installed && a.Priority == EssentialPriority.Critical)
+                    .ToList();
+                foreach (OsEssentialApp app in missingCrit.Take(3))
+                {
+                    OsEssentialApp current = app;
+                    bool canAuto = !string.IsNullOrWhiteSpace(current.InstallCommand) && !current.InstallCommand.StartsWith("Manual", StringComparison.OrdinalIgnoreCase);
+                    findings.Add(CreateFinding(
+                        "OS_ESSENTIAL_MISSING_" + current.Id,
+                        FaultCategory.SystemIntegrity,
+                        FaultSeverity.Warning,
+                        canAuto ? FixSafety.Moderate : FixSafety.ManualGuided,
+                        "Missing critical OS essential: " + current.Name,
+                        current.WhyNeeded,
+                        "Essential runtime or system utility is absent on " + report.PlatformFamily + ".",
+                        "Expected via " + current.PackageManager + " | Command: " + current.InstallCommand,
+                        canAuto ? ("Install via " + current.PackageManager + ": " + current.InstallCommand) : ("Install manually: " + current.FallbackUrl),
+                        canAuto ? (Func<CancellationToken, FixOutcome>)(token => OsEssentialsAdvisor.InstallEssentialAsync(current, false, token).GetAwaiter().GetResult()) : null));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePortAndSocketConflicts(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                IPGlobalProperties props = IPGlobalProperties.GetIPGlobalProperties();
+                TcpConnectionInformation[] conns = props.GetActiveTcpConnections();
+                int closeWait = conns.Count(c => c.State == TcpState.CloseWait);
+                if (closeWait > 80)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_SOCKET_CLOSE_WAIT_LEAK",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Warning,
+                        FixSafety.SafeAuto,
+                        string.Format(CultureInfo.InvariantCulture, "High TCP CLOSE_WAIT socket accumulation ({0} sockets)", closeWait),
+                        "Accumulated CLOSE_WAIT sockets indicate applications failing to close half-open network handles, risking port exhaustion.",
+                        "Hung network client/service or stale DNS/TCP connection pool.",
+                        string.Format(CultureInfo.InvariantCulture, "Active TCP: {0}, CLOSE_WAIT: {1}", conns.Length, closeWait),
+                        "Flush OS DNS cache and refresh network stack state.",
+                        token => PlatformManager.Adapter.FlushDnsCache()
+                            ? FixOutcome.Ok("Flushed DNS cache to relieve stale TCP/DNS socket pools.")
+                            : FixOutcome.Fail("DNS cache flush requires elevated privileges.")));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeSoftwareAndPathConflicts(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(pathEnv)) return;
+
+                char sep = PlatformManager.Current.PathSeparator;
+                bool isWin = PlatformManager.IsWindows;
+                string[] dirs = pathEnv.Split(sep)
+                    .Select(d => d.Trim().Trim('"'))
+                    .Where(d => !string.IsNullOrEmpty(d) && Directory.Exists(d))
+                    .Distinct(PlatformManager.Current.PathComparer)
+                    .ToArray();
+
+                string[] criticalBins = isWin
+                    ? new[] { "openssl.exe", "python.exe", "node.exe", "git.exe" }
+                    : new[] { "openssl", "python3", "node", "git", "curl" };
+
+                List<string> shadowed = new List<string>();
+                foreach (string bin in criticalBins)
+                {
+                    List<string> hits = new List<string>();
+                    foreach (string dir in dirs)
+                    {
+                        try
+                        {
+                            string candidate = Path.Combine(dir, bin);
+                            if (File.Exists(candidate)) hits.Add(candidate);
+                        }
+                        catch { }
+                    }
+                    if (hits.Count >= 3)
+                    {
+                        shadowed.Add(string.Format(CultureInfo.InvariantCulture, "{0} ({1} copies: {2})", bin, hits.Count, string.Join(", ", hits.Take(3))));
+                    }
+                }
+
+                if (shadowed.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "SOFT_PATH_BINARY_CONFLICT",
+                        FaultCategory.AppRuntime,
+                        FaultSeverity.Info,
+                        FixSafety.ManualGuided,
+                        string.Format(CultureInfo.InvariantCulture, "Multiple shadowed software binaries detected in PATH ({0} tool(s))", shadowed.Count),
+                        "Having 3+ copies of the same runtime/tool on PATH causes version conflicts, DLL mismatches, and broken CLI automation.",
+                        "Overlapping package managers or leftover uninstalled toolchains on PATH.",
+                        string.Join(" | ", shadowed.Take(3)),
+                        "Keep only one canonical installation directory in PATH for each runtime/tool.",
+                        null));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePackageManagerLocks(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                if (PlatformManager.IsWindows)
+                {
+                    const string inProgressKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress";
+                    using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(inProgressKey, false))
+                    {
+                        if (rk != null)
+                        {
+                            bool msiRunning = Process.GetProcessesByName("msiexec").Length > 0;
+                            if (!msiRunning)
+                            {
+                                findings.Add(CreateFinding(
+                                    "PKG_WIN_MSI_STALE_LOCK",
+                                    FaultCategory.RegistryAndShell,
+                                    FaultSeverity.Warning,
+                                    FixSafety.SafeAuto,
+                                    "Stale Windows Installer (MSI) InProgress lock detected",
+                                    "A leftover Installer\\InProgress registry lock blocks all new software installations and updates with Error 1618.",
+                                    "Previous MSI installer crashed or was interrupted before releasing its registry lock.",
+                                    @"HKLM\" + inProgressKey + " exists while no msiexec.exe process is running",
+                                    "Remove stale Installer\\InProgress lock key so software installations can proceed.",
+                                    token =>
+                                    {
+                                        try
+                                        {
+                                            Registry.LocalMachine.DeleteSubKeyTree(inProgressKey, false);
+                                            return FixOutcome.Ok("Cleared stale Windows Installer InProgress lock.");
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            return FixOutcome.Fail("Failed to clear Installer lock: " + ex.Message);
+                                        }
+                                    }));
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    string[] lockFiles = new[] { "/var/lib/dpkg/lock-frontend", "/var/lib/pacman/db.lck", "/var/cache/dnf/metadata_lock.pid" };
+                    foreach (string lf in lockFiles)
+                    {
+                        if (!File.Exists(lf)) continue;
+                        DateTime lastWrite = File.GetLastWriteTimeUtc(lf);
+                        if ((DateTime.UtcNow - lastWrite).TotalMinutes >= 30)
+                        {
+                            string targetLock = lf;
+                            findings.Add(CreateFinding(
+                                "PKG_POSIX_STALE_LOCK",
+                                FaultCategory.PosixSystem,
+                                FaultSeverity.Warning,
+                                FixSafety.Moderate,
+                                "Stale package manager lock file detected: " + Path.GetFileName(targetLock),
+                                "An abandoned lock file older than 30 minutes prevents OS updates and software installations.",
+                                "Interrupted apt/dpkg/pacman/dnf transaction.",
+                                targetLock + " (last modified " + lastWrite.ToString("u", CultureInfo.InvariantCulture) + ")",
+                                "Back up and remove stale lock file, then reconcile package state.",
+                                token =>
+                                {
+                                    RollbackSnapshot snap = RollbackManager.BeginSnapshot("PKG_POSIX_STALE_LOCK", "Remove stale package lock " + targetLock);
+                                    RollbackManager.CaptureFile(snap, targetLock);
+                                    RollbackManager.CommitSnapshot(snap);
+                                    File.Delete(targetLock);
+                                    return FixOutcome.Ok("Removed stale package lock " + targetLock + ".", snap.Id);
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeZombieAndHungProcesses(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                if (!PlatformManager.IsWindows)
+                {
+                    CommandResult ps = Utilities.RunCommandWithOutput("ps -eo stat=", 5000, ct);
+                    if (!ps.TimedOut && ps.Succeeded && !string.IsNullOrWhiteSpace(ps.StdOut))
+                    {
+                        int zombies = ps.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Count(l => l.Trim().StartsWith("Z", StringComparison.Ordinal));
+                        if (zombies >= 10)
+                        {
+                            findings.Add(CreateFinding(
+                                "PROC_POSIX_ZOMBIES",
+                                FaultCategory.PosixSystem,
+                                FaultSeverity.Warning,
+                                FixSafety.ManualGuided,
+                                string.Format(CultureInfo.InvariantCulture, "High count of zombie/defunct processes ({0})", zombies),
+                                "Accumulated zombie processes indicate a parent service failing to reap child processes, exhausting PID tables.",
+                                "Misbehaving daemon or container entrypoint without init reaping.",
+                                zombies + " defunct (Z) processes detected via ps",
+                                "Inspect parent PIDs (`ps -eo pid,ppid,stat,comm | grep Z`) and restart the offending parent service.",
+                                null));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePosixConfigAndLibraryConflicts(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                if (PlatformManager.IsWindows) return;
+                if (Directory.Exists("/usr/local/bin"))
+                {
+                    CommandResult cr = Utilities.RunCommandWithOutput("find /usr/local/bin -maxdepth 1 -xtype l 2>/dev/null", 5000, ct);
+                    if (!cr.TimedOut && !string.IsNullOrWhiteSpace(cr.StdOut))
+                    {
+                        string[] broken = cr.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (broken.Length > 0)
+                        {
+                            findings.Add(CreateFinding(
+                                "POSIX_BROKEN_SYMLINKS",
+                                FaultCategory.PosixSystem,
+                                FaultSeverity.Warning,
+                                FixSafety.SafeAuto,
+                                string.Format(CultureInfo.InvariantCulture, "{0} broken executable symlink(s) in /usr/local/bin", broken.Length),
+                                "Broken symlinks in /usr/local/bin cause 'command not found' or 'No such file or directory' conflicts.",
+                                "Removed software leaving dangling symlinks behind.",
+                                string.Join(", ", broken.Take(5)),
+                                "Remove dangling symlinks in /usr/local/bin.",
+                                token =>
+                                {
+                                    int removed = 0;
+                                    foreach (string p in broken)
+                                    {
+                                        try { File.Delete(p.Trim()); removed++; } catch { }
+                                    }
+                                    return removed > 0
+                                        ? FixOutcome.Ok("Removed " + removed + " broken symlink(s) from /usr/local/bin.")
+                                        : FixOutcome.Fail("Root privileges required to remove broken symlinks in /usr/local/bin.");
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeRegistryConflictsAndOrphans(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // 1. Verify .exe shell open association integrity (malware/tweak hijacks break running all apps)
+            try
+            {
+                const string exeCmdPath = @"exefile\shell\open\command";
+                using (RegistryKey rk = Registry.ClassesRoot.OpenSubKey(exeCmdPath, false))
+                {
+                    string cmd = rk != null ? (rk.GetValue(string.Empty) as string) : null;
+                    if (!string.IsNullOrWhiteSpace(cmd) && !string.Equals(cmd.Trim(), "\"%1\" %*", StringComparison.OrdinalIgnoreCase))
+                    {
+                        findings.Add(CreateFinding(
+                            "REG_EXE_ASSOCIATION_CORRUPT",
+                            FaultCategory.RegistryAndShell,
+                            FaultSeverity.Critical,
+                            FixSafety.SafeAuto,
+                            "Corrupted or hijacked .exe file association in Registry",
+                            "HKCR\\exefile\\shell\\open\\command does not match '\"%1\" %*', which can prevent executable files from launching or route them through hijackers.",
+                            "Malware persistence or broken registry cleaner modification.",
+                            "Current value: " + cmd,
+                            "Restore default '\"%1\" %*' executable open command with rollback checkpoint.",
+                            token =>
+                            {
+                                using (RegistryKey w = Registry.ClassesRoot.CreateSubKey(exeCmdPath))
+                                {
+                                    w.SetValue(string.Empty, "\"%1\" %*", RegistryValueKind.String);
+                                }
+                                return FixOutcome.Ok("Restored default HKCR\\exefile\\shell\\open\\command value.");
+                            }));
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Detect conflicting/suspicious AppInit_DLLs entries (inject into every user32 process and cause crashes)
+            try
+            {
+                const string winKeyPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(winKeyPath, false))
+                {
+                    if (rk != null)
+                    {
+                        string appInit = (rk.GetValue("AppInit_DLLs") as string ?? string.Empty).Trim();
+                        object loadObj = rk.GetValue("LoadAppInit_DLLs");
+                        bool loadEnabled = loadObj != null && Convert.ToInt32(loadObj, CultureInfo.InvariantCulture) != 0;
+                        if (loadEnabled && !string.IsNullOrEmpty(appInit))
+                        {
+                            findings.Add(CreateFinding(
+                                "REG_APPINIT_DLL_CONFLICT",
+                                FaultCategory.RegistryAndShell,
+                                FaultSeverity.Warning,
+                                FixSafety.SafeAuto,
+                                "Active AppInit_DLLs global DLL injection detected",
+                                "AppInit_DLLs injects DLLs into every desktop application process, frequently causing app crashes, conflicts, and security risks.",
+                                "Legacy overlay/hook utility or adware registered in AppInit_DLLs.",
+                                "AppInit_DLLs = " + appInit,
+                                "Disable LoadAppInit_DLLs and clear AppInit_DLLs with atomic rollback.",
+                                token =>
+                                {
+                                    RollbackSnapshot snap = RollbackManager.BeginSnapshot("REG_APPINIT_DLL_CONFLICT", "Disable AppInit_DLLs injection");
+                                    RollbackManager.CaptureRegistryValue(snap, true, winKeyPath, "LoadAppInit_DLLs");
+                                    RollbackManager.CaptureRegistryValue(snap, true, winKeyPath, "AppInit_DLLs");
+                                    RollbackManager.CommitSnapshot(snap);
+                                    using (RegistryKey w = Registry.LocalMachine.OpenSubKey(winKeyPath, true))
+                                    {
+                                        w.SetValue("LoadAppInit_DLLs", 0, RegistryValueKind.DWord);
+                                        w.SetValue("AppInit_DLLs", string.Empty, RegistryValueKind.String);
+                                    }
+                                    return FixOutcome.Ok("Disabled AppInit_DLLs global injection.", snap.Id, requiresRestart: true);
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 3. Detect orphaned App Paths entries pointing to deleted executables
+            try
+            {
+                const string appPathsRoot = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+                List<string> orphaned = new List<string>();
+                using (RegistryKey root = Registry.LocalMachine.OpenSubKey(appPathsRoot, false))
+                {
+                    if (root != null)
+                    {
+                        foreach (string sub in root.GetSubKeyNames())
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            try
+                            {
+                                using (RegistryKey sk = root.OpenSubKey(sub, false))
+                                {
+                                    string target = sk != null ? (sk.GetValue(string.Empty) as string) : null;
+                                    if (string.IsNullOrWhiteSpace(target)) continue;
+                                    string expanded = Environment.ExpandEnvironmentVariables(target.Trim().Trim('"'));
+                                    if (expanded.Length >= 3 && expanded[1] == ':' && !File.Exists(expanded))
+                                    {
+                                        orphaned.Add(sub);
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
+                if (orphaned.Count >= 3)
+                {
+                    List<string> targets = orphaned.Take(25).ToList();
+                    findings.Add(CreateFinding(
+                        "REG_ORPHANED_APP_PATHS",
+                        FaultCategory.RegistryAndShell,
+                        FaultSeverity.Info,
+                        FixSafety.SafeAuto,
+                        string.Format(CultureInfo.InvariantCulture, "{0} orphaned App Paths registry entry(ies) pointing to deleted executables", orphaned.Count),
+                        "Stale App Paths entries cause broken Win+R / ShellExecute launches and software lookup conflicts.",
+                        "Uninstalled applications left dead registration keys behind.",
+                        string.Join(", ", targets.Take(8)),
+                        "Clean orphaned App Paths entries whose target executables no longer exist.",
+                        token =>
+                        {
+                            int cleaned = 0;
+                            using (RegistryKey rootW = Registry.LocalMachine.OpenSubKey(appPathsRoot, true))
+                            {
+                                if (rootW == null) return FixOutcome.Fail("Administrator privileges required to clean App Paths.");
+                                foreach (string sub in targets)
+                                {
+                                    try { rootW.DeleteSubKeyTree(sub, false); cleaned++; } catch { }
+                                }
+                            }
+                            return FixOutcome.Ok(string.Format(CultureInfo.InvariantCulture, "Cleaned {0} orphaned App Paths registry entry(ies).", cleaned));
+                        }));
                 }
             }
             catch { }

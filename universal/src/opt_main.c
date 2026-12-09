@@ -20,6 +20,7 @@ static void print_usage(void)
     printf("  ping [host]              Ping an IP or hostname\n");
     printf("  rollback [list|restore]  List or restore last atomic rollback checkpoint\n");
     printf("  apply <template.json>    Apply Schema v2 universal automation template\n");
+    printf("  essentials               Inspect OS & list all essential apps needed for efficiency\n");
     printf("  watch                    Continuous self-healing watchdog monitor with delta diff\n");
     printf("  fleet <scan|autofix>     Orchestrate remote HTTP/SSH Optimizer agents across OSes\n");
     printf("  metrics                  Export Prometheus/OpenMetrics system & diagnostic telemetry\n");
@@ -37,6 +38,7 @@ static void print_usage(void)
     printf("  --autofix                Enable safe automatic remediation in 'watch' mode\n");
     printf("  --nodes=<url1,url2>      Comma-separated HTTP agent URLs for 'fleet'\n");
     printf("  --ssh=<u@h1,u@h2>        Comma-separated SSH agent targets for 'fleet'\n");
+    printf("  --os=<family>            Target OS profile for 'essentials' (auto, linux, macos, bsd, windows, dos)\n");
     printf("  --host=127.0.0.1         Bind address for 'serve' (0.0.0.0 auto-enables --auth)\n");
     printf("  --port=8787              TCP port for 'serve'\n");
     printf("  --auth                   Enable 192-bit CSPRNG ephemeral bearer token on 'serve'\n");
@@ -54,6 +56,7 @@ int main(int argc, char **argv)
     const char *auth_token = NULL;
     const char *fleet_nodes = NULL;
     const char *fleet_ssh = NULL;
+    const char *target_os = NULL;
     char *pos_args[32];
     int pos_count = 0, i;
 
@@ -73,6 +76,7 @@ int main(int argc, char **argv)
         else if (strncmp(a, "--threshold=", 12) == 0) watch_threshold = atoi(a + 12);
         else if (strncmp(a, "--nodes=", 8) == 0) fleet_nodes = a + 8;
         else if (strncmp(a, "--ssh=", 6) == 0) fleet_ssh = a + 6;
+        else if (strncmp(a, "--os=", 5) == 0) target_os = a + 5;
         else if (strncmp(a, "--export=", 9) == 0) export_path = a + 9;
         else if (strncmp(a, "--host=", 7) == 0) bind_host = a + 7;
         else if (strncmp(a, "--port=", 7) == 0) port = atoi(a + 7);
@@ -148,6 +152,7 @@ int main(int argc, char **argv)
         if (strcmp(cmd, "locks") == 0) return opt_cmd_locks(&info, pos_count - 1, pos_args + 1, as_json);
         if (strcmp(cmd, "ping") == 0) return opt_cmd_ping(&info, pos_count - 1, pos_args + 1, as_json);
         if (strcmp(cmd, "apply") == 0) return opt_cmd_apply(&info, pos_count > 1 ? pos_args[1] : NULL, as_json, dry_run);
+        if (strcmp(cmd, "essentials") == 0) return opt_cmd_essentials(&info, target_os, as_json);
 
         if (strcmp(cmd, "rollback") == 0) {
             const char *sub = (pos_count > 1) ? pos_args[1] : "list";

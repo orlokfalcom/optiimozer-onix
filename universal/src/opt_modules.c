@@ -445,3 +445,153 @@ int opt_cmd_apply(const OptPlatformInfo *info, const char *template_path, int as
     }
     return 0;
 }
+
+/* =========================================================================
+ * UNIVERSAL OS ESSENTIALS ADVISOR (Any OS -> Essential Apps & Readiness)
+ * ========================================================================= */
+typedef struct {
+    const char *id;
+    const char *name;
+    const char *category;
+    const char *priority;
+    const char *why;
+    const char *probe_bin;
+    const char *install_cmd;
+} OptEssentialSpec;
+
+static int binary_in_path(const OptPlatformInfo *info, const char *bin)
+{
+    const char *path_env;
+    char copy[4096], sep_str[2], full[512];
+    char *tok;
+    if (!bin || !*bin) return 0;
+    path_env = getenv("PATH");
+    if (!path_env || !*path_env) return 0;
+    opt_str_copy(copy, sizeof(copy), path_env);
+    sep_str[0] = info ? info->path_sep : ':';
+    sep_str[1] = '\0';
+    tok = strtok(copy, sep_str);
+    while (tok) {
+        if (*tok) {
+            if (info && info->path_sep == ';') {
+                snprintf(full, sizeof(full), "%s\\%s.exe", tok, bin);
+                if (opt_file_exists(full)) return 1;
+                snprintf(full, sizeof(full), "%s\\%s.cmd", tok, bin);
+                if (opt_file_exists(full)) return 1;
+                snprintf(full, sizeof(full), "%s\\%s", tok, bin);
+                if (opt_file_exists(full)) return 1;
+            } else {
+                snprintf(full, sizeof(full), "%s/%s", tok, bin);
+                if (opt_file_exists(full)) return 1;
+            }
+        }
+        tok = strtok(NULL, sep_str);
+    }
+    return 0;
+}
+
+static const OptEssentialSpec g_ess_win[] = {
+    { "WIN_VCREDIST", "Microsoft Visual C++ 2015-2022 Redistributable", "Runtimes & Drivers", "Critical", "Prevents missing VCRUNTIME140.dll / MSVCP140.dll crashes in native apps and drivers.", "cmd", "winget install --id Microsoft.VCRedist.2015+.x64 --exact" },
+    { "WIN_DOTNET", ".NET Desktop Runtime (8 LTS)", "Runtimes & Drivers", "Critical", "Required by modern Windows desktop apps and utilities.", "dotnet", "winget install --id Microsoft.DotNet.DesktopRuntime.8 --exact" },
+    { "WIN_WINGET", "Windows Package Manager (winget)", "Package Management", "Critical", "Automated software installation, updates, and dependency resolution.", "winget", "winget install --id Microsoft.AppInstaller --exact" },
+    { "WIN_PWSH", "PowerShell 7 (pwsh)", "System & Maintenance", "Recommended", "Modern fast shell with TLS 1.3 and cross-platform automation.", "pwsh", "winget install --id Microsoft.PowerShell --exact" },
+    { "WIN_7ZIP", "7-Zip", "System & Maintenance", "Recommended", "High-efficiency secure archive utility for backups and logs.", "7z", "winget install --id 7zip.7zip --exact" },
+    { "WIN_OPENSSH", "OpenSSH Client", "Network & Diagnostics", "Recommended", "Encrypted SSH administration and Multi-Node Fleet orchestration.", "ssh", "winget install --id Microsoft.OpenSSH.Beta --exact" },
+    { "WIN_GIT", "Git for Windows", "System & Maintenance", "Optional", "Version control, POSIX utility toolkit, and backup automation.", "git", "winget install --id Git.Git --exact" },
+    { NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+};
+
+static const OptEssentialSpec g_ess_linux[] = {
+    { "LNX_OPENSSL", "CA Certificates & OpenSSL", "Security & TLS", "Critical", "Root CA trust store required for HTTPS, TLS 1.3, and package verification.", "openssl", "sudo apt-get install -y ca-certificates openssl" },
+    { "LNX_CURL", "cURL & GNU Tar/XZ", "Network & Diagnostics", "Critical", "Baseline network transfer, API checks, and archive handling.", "curl", "sudo apt-get install -y curl tar xz-utils" },
+    { "LNX_NTP", "Chrony / systemd-timesyncd (NTP)", "System & Maintenance", "Critical", "Maintains accurate system clock for TLS certificates and logs.", "timedatectl", "sudo apt-get install -y chrony" },
+    { "LNX_NET", "iproute2 & DNS Utils (ss/ip/dig)", "Network & Diagnostics", "Critical", "Socket conflict detection, routing, and DNS diagnostics.", "ss", "sudo apt-get install -y iproute2 dnsutils" },
+    { "LNX_LSOF", "lsof & psmisc", "Network & Diagnostics", "Recommended", "File lock inspection and process handle diagnostics.", "lsof", "sudo apt-get install -y lsof psmisc" },
+    { "LNX_FW", "UFW / nftables Firewall", "Security & TLS", "Recommended", "Host firewall protection against unauthorized inbound access.", "nft", "sudo apt-get install -y ufw nftables" },
+    { "LNX_MON", "htop & smartmontools", "System & Maintenance", "Recommended", "Real-time CPU/RAM monitor and SMART disk health prediction.", "htop", "sudo apt-get install -y htop smartmontools" },
+    { "LNX_SSH", "OpenSSH Client", "Network & Diagnostics", "Recommended", "Encrypted remote access and Optimizer Fleet orchestration.", "ssh", "sudo apt-get install -y openssh-client" },
+    { NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+};
+
+static const OptEssentialSpec g_ess_macos[] = {
+    { "MAC_BREW", "Homebrew Package Manager", "Package Management", "Critical", "Standard macOS package manager for security and CLI updates.", "brew", "Install from https://brew.sh" },
+    { "MAC_OPENSSL", "OpenSSL 3 & CA Certificates", "Security & TLS", "Critical", "Modern TLS 1.3 crypto library and updated CA trust store.", "openssl", "brew install openssl@3 ca-certificates" },
+    { "MAC_CURL", "cURL, jq & 7-Zip", "Network & Diagnostics", "Recommended", "Network diagnostics, JSON inspection, and fast archiving.", "curl", "brew install curl jq sevenzip" },
+    { "MAC_MON", "htop & smartmontools", "System & Maintenance", "Recommended", "Real-time resource monitor and SSD/NVMe SMART health checks.", "htop", "brew install htop smartmontools" },
+    { NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+};
+
+static const OptEssentialSpec g_ess_bsd[] = {
+    { "BSD_TLS", "CA Root NSS & OpenSSL", "Security & TLS", "Critical", "Trusted root certificates for HTTPS and pkg verification.", "openssl", "sudo pkg install -y ca_root_nss openssl" },
+    { "BSD_NET", "cURL, lsof & htop", "Network & Diagnostics", "Recommended", "Network troubleshooting, file lock checks, and monitoring.", "curl", "sudo pkg install -y curl lsof htop" },
+    { "BSD_SMART", "smartmontools & git", "System & Maintenance", "Recommended", "Disk SMART health diagnostics and config versioning.", "smartctl", "sudo pkg install -y smartmontools git" },
+    { NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+};
+
+static const OptEssentialSpec g_ess_bare[] = {
+    { "BARE_OPT", "Optimizer Universal Bare C99 Core", "System & Maintenance", "Critical", "Zero-dependency ISO C99 diagnostic and repair binary.", "optimizer-uni-bare", "make bare" },
+    { "BARE_FS", "Native Filesystem Checker (CHKDSK/fsck)", "System & Maintenance", "Critical", "Verifies disk allocation tables and volume integrity.", "chkdsk", "Built-in OS utility" },
+    { "BARE_ARC", "Lightweight Archiver (gzip/zip)", "System & Maintenance", "Recommended", "Compact configuration backups and rollback snapshots.", "gzip", "Platform native package" },
+    { NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+};
+
+void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, int as_json, OptBuf *out)
+{
+    const char *fam = (target_os && *target_os && opt_str_icmp(target_os, "auto") != 0) ? target_os : info->family;
+    int live = (opt_str_icmp(fam, info->family) == 0);
+    const OptEssentialSpec *specs = g_ess_linux;
+    int total = 0, installed = 0, missing_crit = 0, i;
+
+    if (opt_str_istr(fam, "win")) specs = g_ess_win;
+    else if (opt_str_istr(fam, "mac") || opt_str_istr(fam, "darwin")) specs = g_ess_macos;
+    else if (opt_str_istr(fam, "bsd")) specs = g_ess_bsd;
+    else if (opt_str_istr(fam, "dos") || opt_str_istr(fam, "os/2") || opt_str_istr(fam, "os2") || opt_str_istr(fam, "amiga") || opt_str_istr(fam, "wasi") || opt_str_istr(fam, "bare")) specs = g_ess_bare;
+
+    for (i = 0; specs[i].id != NULL; i++) {
+        int ok = live ? binary_in_path(info, specs[i].probe_bin) : 0;
+        total++;
+        if (ok) installed++;
+        else if (live && strcmp(specs[i].priority, "Critical") == 0) missing_crit++;
+    }
+
+    if (as_json) {
+        int score = (total > 0 && live) ? (installed * 100 / total) : 100;
+        opt_buf_append_str(out, "{\"platform\":"); opt_buf_append_json_str(out, fam);
+        opt_buf_append_str(out, ",\"packageManager\":"); opt_buf_append_json_str(out, info->pkg_manager);
+        opt_buf_appendf(out, ",\"liveProbed\":%s,\"totalEssentials\":%d,\"installedCount\":%d,\"missingCount\":%d,\"missingCriticalCount\":%d,\"readinessScore\":%d,\"apps\":[",
+            live ? "true" : "false", total, installed, total - installed, missing_crit, score);
+        for (i = 0; specs[i].id != NULL; i++) {
+            int ok = live ? binary_in_path(info, specs[i].probe_bin) : 0;
+            if (i > 0) opt_buf_append_str(out, ",");
+            opt_buf_append_str(out, "{\"id\":"); opt_buf_append_json_str(out, specs[i].id);
+            opt_buf_append_str(out, ",\"name\":"); opt_buf_append_json_str(out, specs[i].name);
+            opt_buf_append_str(out, ",\"category\":"); opt_buf_append_json_str(out, specs[i].category);
+            opt_buf_append_str(out, ",\"priority\":"); opt_buf_append_json_str(out, specs[i].priority);
+            opt_buf_appendf(out, ",\"installed\":%s", ok ? "true" : "false");
+            opt_buf_append_str(out, ",\"whyNeeded\":"); opt_buf_append_json_str(out, specs[i].why);
+            opt_buf_append_str(out, ",\"installCommand\":"); opt_buf_append_json_str(out, specs[i].install_cmd);
+            opt_buf_append_str(out, "}");
+        }
+        opt_buf_append_str(out, "]}");
+    } else {
+        opt_buf_appendf(out, "# OS Essentials Advisor — %s (pkg: %s, live=%s)\n", fam, info->pkg_manager, live ? "yes" : "profile");
+        opt_buf_appendf(out, "Readiness: %d/%d installed (%d critical missing)\n\n", installed, total, missing_crit);
+        for (i = 0; specs[i].id != NULL; i++) {
+            int ok = live ? binary_in_path(info, specs[i].probe_bin) : 0;
+            opt_buf_appendf(out, "  [%s] (%s) %s [%s]\n    Why: %s\n    Install: %s\n",
+                ok ? "INSTALLED" : "MISSING", specs[i].priority, specs[i].name, specs[i].category, specs[i].why, specs[i].install_cmd);
+        }
+    }
+}
+
+int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int as_json)
+{
+    char *buf = (char *)malloc(32768);
+    OptBuf b;
+    if (!buf) return 1;
+    opt_buf_init(&b, buf, 32768);
+    opt_essentials_format(info, target_os, as_json, &b);
+    puts(b.data);
+    free(buf);
+    return 0;
+}

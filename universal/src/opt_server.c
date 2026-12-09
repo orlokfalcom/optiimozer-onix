@@ -350,6 +350,27 @@ static void handle_client(OptSocket client, uint32_t client_ip, const OptPlatfor
         return;
     }
 
+    if (strcmp(method, "GET") == 0 && strncmp(path, "/api/essentials", 15) == 0) {
+        char *ebuf = (char *)malloc(32768);
+        const char *os_param = strstr(path, "os=");
+        char target_os[32] = {0};
+        if (!ebuf) { send_http(client, 500, "Internal Server Error", "application/json", "{\"error\":\"OOM\"}", 15); return; }
+        if (os_param) {
+            size_t k = 0;
+            os_param += 3;
+            while (*os_param && *os_param != '&' && k + 1 < sizeof(target_os)) target_os[k++] = *os_param++;
+            target_os[k] = '\0';
+        }
+        {
+            OptBuf b;
+            opt_buf_init(&b, ebuf, 32768);
+            opt_essentials_format(info, target_os[0] ? target_os : NULL, 1, &b);
+            send_http(client, 200, "OK", "application/json", b.data, b.len);
+        }
+        free(ebuf);
+        return;
+    }
+
     if (strcmp(method, "GET") == 0 && strncmp(path, "/api/diagnose", 13) == 0) {
         OptScanOptions opts = { strstr(path, "fast=1") != NULL ? 1 : 0, 0, 4 };
         OptDiagReport report;

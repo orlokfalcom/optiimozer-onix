@@ -266,6 +266,7 @@
     <Compile Include="Platform\WindowsPlatformAdapter.cs" />
     <Compile Include="Platform\PosixPlatformAdapter.cs" />
     <Compile Include="Platform\PlatformManager.cs" />
+    <Compile Include="Platform\OsEssentialsAdvisor.cs" />
     <Compile Include="Models\UniversalConfig.cs" />
     <Compile Include="Controls\LockerList.cs">
       <SubType>Component</SubType>

@@ -244,6 +244,24 @@ namespace Optimizer {
                     return;
                 }
 
+                if (arg == "/essentials" || arg == "--essentials")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string targetOs = ParseStringSwitch(switches, "os", "auto");
+                    string exportPath = ParseStringSwitch(switches, "export", null);
+                    bool asJson = switches.Any(s => string.Equals(s.Trim(), "--json", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/json", StringComparison.OrdinalIgnoreCase));
+                    OsEssentialsReport ess = OsEssentialsAdvisor.AnalyzeOsFamily(targetOs);
+                    string output = asJson ? OsEssentialsAdvisor.FormatJson(ess) : OsEssentialsAdvisor.FormatMarkdown(ess);
+                    if (!string.IsNullOrWhiteSpace(exportPath))
+                    {
+                        RollbackManager.WriteFileAtomically(exportPath, new System.Text.UTF8Encoding(false).GetBytes(output));
+                    }
+                    Console.WriteLine(output);
+                    Environment.Exit(ess.MissingCriticalCount > 0 ? 2 : 0);
+                    return;
+                }
+
                 if (arg == "/autofix" || arg == "--autofix" || arg.StartsWith("/autofix=") || arg.StartsWith("--autofix="))
                 {
                     SILENT_MODE = true;

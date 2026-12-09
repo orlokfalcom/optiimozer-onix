@@ -274,6 +274,21 @@ namespace Optimizer {
                             return;
                         }
 
+                        if (method == "GET" && path.StartsWith("/api/essentials", StringComparison.Ordinal))
+                        {
+                            string targetOs = "auto";
+                            int osIdx = path.IndexOf("os=", StringComparison.OrdinalIgnoreCase);
+                            if (osIdx >= 0)
+                            {
+                                string tail = path.Substring(osIdx + 3);
+                                int amp = tail.IndexOf('&');
+                                targetOs = amp >= 0 ? tail.Substring(0, amp) : tail;
+                            }
+                            OsEssentialsReport ess = OsEssentialsAdvisor.AnalyzeOsFamily(targetOs);
+                            SendResponse(stream, 200, "OK", "application/json", OsEssentialsAdvisor.FormatJson(ess));
+                            return;
+                        }
+
                         if (method == "GET" && path == "/api/metrics")
                         {
                             DiagnosticScanOptions opts = new DiagnosticScanOptions { FastMode = true, MaxParallelism = 4 };
@@ -504,8 +519,9 @@ namespace Optimizer {
             "</div>" +
             "<div class=\"card\">" +
             "<div style=\"margin-bottom:10px\"><input id=\"tok\" type=\"password\" placeholder=\"Auth Token (if --auth enabled)\"></div>" +
-            "<button id=\"b-scan\">Full Scan (29 Probes)</button>" +
+            "<button id=\"b-scan\">Full Scan (36 Probes)</button>" +
             "<button id=\"b-fast\" class=\"sec\">Fast Scan</button>" +
+            "<button id=\"b-ess\" class=\"sec\">OS Essentials</button>" +
             "<button id=\"b-dry\" class=\"sec\">Simulate Auto-Fix</button>" +
             "<button id=\"b-fix\">Auto-Fix Safe</button>" +
             "<button id=\"b-dns\" class=\"sec\">Flush DNS</button>" +
@@ -513,6 +529,7 @@ namespace Optimizer {
             "<div id=\"status\" style=\"margin-top:8px;color:#a0a0b4\">Ready.</div>" +
             "</div>" +
             "<div class=\"card\"><h3>Findings</h3><div id=\"findings\"></div></div>" +
+            "<div class=\"card\"><h3>OS Essential Apps & Readiness</h3><div id=\"essentials\"></div></div>" +
             "<div class=\"card\"><h3>Probe Telemetry</h3><div id=\"probes\"></div></div>" +
             "<div class=\"card\"><h3>Multi-Node Fleet Orchestrator</h3>" +
             "<div style=\"margin-bottom:10px\"><input id=\"fnodes\" style=\"width:440px\" placeholder=\"http://127.0.0.1:8787,http://10.0.0.2:8787\">" +
@@ -539,9 +556,14 @@ namespace Optimizer {
             "function renderFleet(f){const box=document.getElementById('fleet');box.replaceChildren();" +
             "box.appendChild(el('div','row','Fleet Health: avg '+f.avgHealthScore+'/100 (min '+f.minHealthScore+') — '+f.reachableCount+'/'+f.nodeCount+' reachable ('+f.durationMs+' ms)'));" +
             "(f.nodes||[]).forEach(n=>{box.appendChild(el('div','row',n.target+' ['+(n.platform||'?')+'] — '+(n.reachable?('Score '+n.healthScore+'/100, '+n.criticalCount+' crit, '+n.latencyMs+' ms'):('OFFLINE: '+n.error))));});}" +
+            "function renderEssentials(e){const box=document.getElementById('essentials');box.replaceChildren();" +
+            "box.appendChild(el('div','row','OS: '+e.PlatformFamily+' ('+e.PackageManager+') — Readiness: '+e.ReadinessScore+'% ('+e.InstalledCount+'/'+e.TotalEssentials+' installed)'));" +
+            "(e.Apps||[]).forEach(a=>{const row=el('div','row');row.appendChild(el('span','pill '+(a.Installed?'Fixed':'Warning'),a.Installed?'INSTALLED':'MISSING'));" +
+            "row.appendChild(el('strong','',a.Name+' ['+a.Category+']'));row.appendChild(el('div','',a.WhyNeeded+(a.Installed?'':' -> '+a.InstallCommand)));box.appendChild(row);});}" +
             "async function api(url,method,extra){document.getElementById('status').textContent='Running '+url+'...';" +
             "const res=await fetch(url,{method:method||'GET',headers:hdrs(method==='POST',extra)});const j=await res.json();" +
             "if(j.healthScore!==undefined)renderReport(j);" +
+            "if(j.Apps!==undefined)renderEssentials(j);" +
             "if(j.nodes!==undefined)renderFleet(j);" +
             "if(j.checkpoints){const rl=document.getElementById('rollbacks');rl.replaceChildren();" +
             "if(j.checkpoints.length===0)rl.appendChild(el('div','row','No rollback checkpoints.'));" +
@@ -549,6 +571,7 @@ namespace Optimizer {
             "document.getElementById('status').textContent='Completed '+url+' ('+res.status+')';}" +
             "document.getElementById('b-scan').onclick=()=>api('/api/diagnose','GET');" +
             "document.getElementById('b-fast').onclick=()=>api('/api/diagnose?fast=1','GET');" +
+            "document.getElementById('b-ess').onclick=()=>api('/api/essentials','GET');" +
             "document.getElementById('b-dry').onclick=()=>api('/api/autofix?dry=1','POST');" +
             "document.getElementById('b-fix').onclick=()=>api('/api/autofix','POST');" +
             "document.getElementById('b-dns').onclick=()=>api('/api/dns/flush','POST');" +
