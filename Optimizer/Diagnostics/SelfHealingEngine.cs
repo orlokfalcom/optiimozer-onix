@@ -149,8 +149,15 @@ namespace Optimizer {
                 using (Process p = Process.GetCurrentProcess())
                 {
                     workingSetMb = p.WorkingSet64 / (1024L * 1024L);
-                    gdiHandles = GetGuiResources(p.Handle, GR_GDIOBJECTS);
-                    userHandles = GetGuiResources(p.Handle, GR_USEROBJECTS);
+                    if (PlatformManager.IsWindows)
+                    {
+                        gdiHandles = GetGuiResources(p.Handle, GR_GDIOBJECTS);
+                        userHandles = GetGuiResources(p.Handle, GR_USEROBJECTS);
+                    }
+                    else if (Directory.Exists("/proc/self/fd"))
+                    {
+                        try { userHandles = (uint)Directory.GetFiles("/proc/self/fd").Length; } catch { }
+                    }
                     threadCount = p.Threads.Count;
                 }
             }

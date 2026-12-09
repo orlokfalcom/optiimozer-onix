@@ -61,18 +61,38 @@ namespace Optimizer {
             AppDomain.CurrentDomain.AssemblyResolve += CurrentDomain_AssemblyResolve;
             EmbeddedAssembly.Load(_jsonAssembly, _jsonAssembly.Replace("Optimizer.", string.Empty));
 
-            DPI_PREFERENCE = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ThemeManager", "LastLoadedDPI", "96") ?? "96", CultureInfo.InvariantCulture);
-            if (DPI_PREFERENCE <= 0)
+            if (PlatformManager.IsWindows)
+            {
+                DPI_PREFERENCE = Convert.ToInt32(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\ThemeManager", "LastLoadedDPI", "96") ?? "96", CultureInfo.InvariantCulture);
+                if (DPI_PREFERENCE <= 0)
+                {
+                    DPI_PREFERENCE = 96;
+                }
+
+                if (Environment.OSVersion.Version.Major >= 6) SetProcessDPIAware();
+            }
+            else
             {
                 DPI_PREFERENCE = 96;
             }
-
-            if (Environment.OSVersion.Version.Major >= 6) SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            // Handle lightweight non-elevated universal info/capabilities queries immediately
+            if (switches != null && switches.Length >= 1)
+            {
+                string firstArg = switches[0].Trim().ToLowerInvariant();
+                if (firstArg == "--info" || firstArg == "/info" || firstArg == "--capabilities" || firstArg == "/capabilities")
+                {
+                    string json = Newtonsoft.Json.JsonConvert.SerializeObject(PlatformManager.Current, Newtonsoft.Json.Formatting.Indented);
+                    Console.WriteLine(json);
+                    Environment.Exit(0);
+                    return;
+                }
+            }
+
             // Elevate before acquiring the single-instance mutex so child process never races with parent
-            if (!Utilities.IsAdmin())
+            if (PlatformManager.IsWindows && !Utilities.IsAdmin())
             {
                 try
                 {
@@ -100,7 +120,7 @@ namespace Optimizer {
                 return;
             }
 
-            if (!Utilities.IsCompatible())
+            if (PlatformManager.IsWindows && !Utilities.IsCompatible())
             {
                 HelperForm f = new HelperForm(null, MessageType.Error, _unsupportedMessage);
                 f.ShowDialog();
@@ -111,47 +131,78 @@ namespace Optimizer {
             CoreHelper.Deploy();
             SelfHealingEngine.Initialize();
 
-            if (switches.Length == 1)
+            if (switches.Length >= 1)
             {
                 string arg = switches[0].Trim().ToLowerInvariant();
+                bool hasDryRun = switches.Any(s => string.Equals(s.Trim(), "--dry-run", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/dry-run", StringComparison.OrdinalIgnoreCase));
+                bool fastMode = switches.Any(s => string.Equals(s.Trim(), "--fast", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/fast", StringComparison.OrdinalIgnoreCase));
+                int customParallel = 0;
+                foreach (string s in switches)
+                {
+                    string lower = s.Trim().ToLowerInvariant();
+                    if (lower.StartsWith("--parallel=") || lower.StartsWith("/parallel="))
+                    {
+                        int parsed;
+                        if (int.TryParse(lower.Substring(lower.IndexOf('=') + 1), out parsed) && parsed > 0) customParallel = parsed;
+                    }
+                }
+
+                // Universal Schema v2 template runner
+                if (arg.StartsWith("--universal-config=") || arg.StartsWith("/universal-config="))
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string path = switches[0].Trim().Substring(switches[0].Trim().IndexOf('=') + 1).Trim('"');
+                    int exitCode = UniversalRunner.ExecuteTemplate(path, hasDryRun);
+                    Environment.Exit(exitCode);
+                    return;
+                }
 
                 // UNSAFE mode switch (allows running on Windows Server 2008+)
-                if (arg == "/unsafe")
+                if (arg == "/unsafe" || arg == "--unsafe")
                 {
                     UNSAFE_MODE = true;
                     StartMainForm();
                     return;
                 }
 
-                if (arg == "/repair")
+                if (arg == "/repair" || arg == "--repair")
                 {
                     Utilities.Repair(true);
                     return;
                 }
 
-                if (arg == "/diagnose" || arg.StartsWith("/diagnose="))
+                if (arg == "/diagnose" || arg.StartsWith("/diagnose=") || arg == "--diagnose" || arg.StartsWith("--diagnose="))
                 {
                     SILENT_MODE = true;
                     LoadSettings();
-                    string outputPath = arg.StartsWith("/diagnose=")
-                        ? switches[0].Trim().Substring("/diagnose=".Length).Trim('"')
+                    int eq = switches[0].Trim().IndexOf('=');
+                    string outputPath = eq >= 0
+                        ? switches[0].Trim().Substring(eq + 1).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "DiagnosticReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
-                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
+                    DiagnosticScanOptions scanOpts = DiagnosticScanOptions.CreateDefault();
+                    scanOpts.IncludeHeavyProbes = !fastMode;
+                    if (customParallel > 0) scanOpts.MaxConcurrency = customParallel;
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll(null, CancellationToken.None, scanOpts);
                     FaultDetectionEngine.ExportReport(report, outputPath);
                     Environment.Exit(report.CriticalCount > 0 ? 2 : 0);
                     return;
                 }
 
-                if (arg == "/autofix" || arg.StartsWith("/autofix="))
+                if (arg == "/autofix" || arg.StartsWith("/autofix=") || arg == "--autofix" || arg.StartsWith("--autofix="))
                 {
                     SILENT_MODE = true;
                     LoadSettings();
-                    string outputPath = arg.StartsWith("/autofix=")
-                        ? switches[0].Trim().Substring("/autofix=".Length).Trim('"')
+                    int eq = switches[0].Trim().IndexOf('=');
+                    string outputPath = eq >= 0
+                        ? switches[0].Trim().Substring(eq + 1).Trim('"')
                         : Path.Combine(CoreHelper.CoreFolder, "AutoFixReport." + DateTime.Now.ToString("yyyyMMddTHHmm", CultureInfo.InvariantCulture) + ".json");
-                    DiagnosticReport report = FaultDetectionEngine.ScanAll();
-                    FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings).GetAwaiter().GetResult();
-                    DiagnosticReport updated = FaultDetectionEngine.BuildReport(report.Findings, report.ScanDurationMs);
+                    DiagnosticScanOptions scanOpts = DiagnosticScanOptions.CreateDefault();
+                    scanOpts.IncludeHeavyProbes = !fastMode;
+                    if (customParallel > 0) scanOpts.MaxConcurrency = customParallel;
+                    DiagnosticReport report = FaultDetectionEngine.ScanAll(null, CancellationToken.None, scanOpts);
+                    FaultDetectionEngine.AutoFixAllSafeAsync(report.Findings, null, CancellationToken.None, hasDryRun).GetAwaiter().GetResult();
+                    DiagnosticReport updated = FaultDetectionEngine.BuildReport(report.Findings, report.ScanDurationMs, report.ProbeTelemetry, report.ParallelWorkers);
                     FaultDetectionEngine.ExportReport(updated, outputPath);
                     Environment.Exit(0);
                     return;

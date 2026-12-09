@@ -33,7 +33,7 @@ namespace Optimizer {
         readonly ConcurrentQueue<RawEvent> _queue = new ConcurrentQueue<RawEvent>();
         int _pendingCount;
         long _pendingDropped;
-        readonly Dictionary<string, ActivityEntry> _map = new Dictionary<string, ActivityEntry>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, ActivityEntry> _map = new Dictionary<string, ActivityEntry>(PlatformManager.PathComparer);
         readonly List<ActivityEntry> _entries = new List<ActivityEntry>();
         readonly Timer _pump = new Timer { Interval = 250 };
         FileSystemWatcher _watcher;

@@ -260,6 +260,13 @@
     <Compile Include="Diagnostics\RollbackManager.cs" />
     <Compile Include="Diagnostics\SelfHealingEngine.cs" />
     <Compile Include="Diagnostics\FaultDetectionEngine.cs" />
+    <Compile Include="Diagnostics\FaultDetectionEngine.UniversalProbes.cs" />
+    <Compile Include="Platform\PlatformContracts.cs" />
+    <Compile Include="Platform\WindowsPlatformAdapter.cs" />
+    <Compile Include="Platform\PosixPlatformAdapter.cs" />
+    <Compile Include="Platform\PlatformManager.cs" />
+    <Compile Include="Platform\UniversalRunner.cs" />
+    <Compile Include="Models\UniversalConfig.cs" />
     <Compile Include="Controls\LockerList.cs">
       <SubType>Component</SubType>
     </Compile>

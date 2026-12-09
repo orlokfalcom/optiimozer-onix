@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace Optimizer {
     internal static class HostsHelper {
         internal static string NewLine = Environment.NewLine;
-        internal static readonly string HostsFile = CleanHelper.System32Folder + "\\drivers\\etc\\hosts";
+        internal static readonly string HostsFile = PlatformManager.HostsFilePath;
 
         static string GetDnsCacheMessage()
         {

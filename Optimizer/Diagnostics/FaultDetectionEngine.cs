@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -16,77 +17,190 @@ using System.Threading.Tasks;
 
 namespace Optimizer {
     /// <summary>
-    /// Deep Failure Detection & Automatic Bug-Fixing Engine.
-    /// Executes pluggable diagnostic probes across Optimizer internals, Windows policies,
-    /// critical services, network/DNS stack, shell/registry integrity, WMI, event logs, and storage.
+    /// High-efficiency Parallel Failure Detection & Automatic Bug-Fixing Engine.
+    /// Executes capability-gated diagnostic probes concurrently across Windows, Linux, macOS,
+    /// BSD, and generic POSIX systems with per-probe telemetry, rollback checkpoints, and dry-run support.
     /// </summary>
-    internal static class FaultDetectionEngine {
+    internal static partial class FaultDetectionEngine {
         sealed class ProbeDescriptor {
+            internal string Id;
             internal string Name;
+            internal PlatformCapabilities RequiredCapabilities;
+            internal bool PosixOnly;
+            internal bool IsHeavy;
             internal Action<List<FaultFinding>, CancellationToken> Run;
         }
 
         static readonly ProbeDescriptor[] Probes = new[]
         {
-            new ProbeDescriptor { Name = "Optimizer Configuration Integrity", Run = ProbeAppConfigIntegrity },
-            new ProbeDescriptor { Name = "Core Scripts & Assets Integrity", Run = ProbeCoreAssetsIntegrity },
-            new ProbeDescriptor { Name = "Optimizer Runtime Error Log Analysis", Run = ProbeErrorLogAnalysis },
-            new ProbeDescriptor { Name = "Windows Policy Lockouts (HKCU & HKLM)", Run = ProbeRegistryLockouts },
-            new ProbeDescriptor { Name = "Windows Firewall Profile Status", Run = ProbeFirewallHealth },
-            new ProbeDescriptor { Name = "IFEO Hijacks & Explorer Shell Integrity", Run = ProbeIfeoAndShell },
-            new ProbeDescriptor { Name = "System PATH Environment Integrity", Run = ProbeSystemPathIntegrity },
-            new ProbeDescriptor { Name = "Broken Startup Entries", Run = ProbeBrokenStartupEntries },
-            new ProbeDescriptor { Name = "Critical Windows Services Health", Run = ProbeCriticalServices },
-            new ProbeDescriptor { Name = "Windows Update Stack Health", Run = ProbeWindowsUpdateHealth },
-            new ProbeDescriptor { Name = "Hosts File Integrity & Permissions", Run = ProbeHostsFileIntegrity },
-            new ProbeDescriptor { Name = "DNS, Proxy & Network Stack Faults", Run = ProbeNetworkAndProxy },
-            new ProbeDescriptor { Name = "Pending File Rename Operations Lock", Run = ProbePendingFileRenames },
-            new ProbeDescriptor { Name = "WMI Repository Consistency", Run = ProbeWmiRepository },
-            new ProbeDescriptor { Name = "Windows Event Log Crash Patterns", Run = ProbeWindowsCrashEvents },
-            new ProbeDescriptor { Name = "System Drive, Temp & WER Dump Health", Run = ProbeStorageAndTemp },
-            new ProbeDescriptor { Name = "Explorer Icon Cache Health", Run = ProbeIconCacheHealth },
-            new ProbeDescriptor { Name = "Windows Component Store (DISM/SFC)", Run = ProbeComponentStoreHealth }
+            // Universal probes (run on every OS)
+            new ProbeDescriptor { Id = "APP_CONFIG", Name = "Optimizer Configuration Integrity", RequiredCapabilities = PlatformCapabilities.FileSystem, Run = ProbeAppConfigIntegrity },
+            new ProbeDescriptor { Id = "CORE_ASSETS", Name = "Core Scripts & Assets Integrity", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeCoreAssetsIntegrity },
+            new ProbeDescriptor { Id = "ERROR_LOGS", Name = "Optimizer Runtime Error Log Analysis", RequiredCapabilities = PlatformCapabilities.FileSystem, Run = ProbeErrorLogAnalysis },
+            new ProbeDescriptor { Id = "HOSTS_FILE", Name = "Hosts File Integrity & Permissions", RequiredCapabilities = PlatformCapabilities.HostsFile, Run = ProbeHostsFileIntegrity },
+            new ProbeDescriptor { Id = "UNI_DNS_LATENCY", Name = "Universal DNS Resolution & Latency", RequiredCapabilities = PlatformCapabilities.NetworkDiagnostics, Run = ProbeUniversalDnsLatency },
+            new ProbeDescriptor { Id = "UNI_RESOURCES", Name = "Process Memory, Threads & Handle Pressure", RequiredCapabilities = PlatformCapabilities.ProcessControl, Run = ProbeProcessAndResourcePressure },
+
+            // Windows-specific probes (capability-gated)
+            new ProbeDescriptor { Id = "WIN_POLICIES", Name = "Windows Policy Lockouts (HKCU & HKLM)", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeRegistryLockouts },
+            new ProbeDescriptor { Id = "WIN_FIREWALL", Name = "Windows Firewall Profile Status", RequiredCapabilities = PlatformCapabilities.WindowsFirewall, Run = ProbeFirewallHealth },
+            new ProbeDescriptor { Id = "WIN_IFEO_SHELL", Name = "IFEO Hijacks & Explorer Shell Integrity", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeIfeoAndShell },
+            new ProbeDescriptor { Id = "WIN_PATH", Name = "System PATH Environment Integrity", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeSystemPathIntegrity },
+            new ProbeDescriptor { Id = "WIN_STARTUP", Name = "Broken Startup Entries", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeBrokenStartupEntries },
+            new ProbeDescriptor { Id = "WIN_SERVICES", Name = "Critical Windows Services Health", RequiredCapabilities = PlatformCapabilities.WindowsRegistry | PlatformCapabilities.ServiceManagement, Run = ProbeCriticalServices },
+            new ProbeDescriptor { Id = "WIN_UPDATE", Name = "Windows Update Stack Health", RequiredCapabilities = PlatformCapabilities.WindowsRegistry | PlatformCapabilities.ServiceManagement, Run = ProbeWindowsUpdateHealth },
+            new ProbeDescriptor { Id = "WIN_NET_PROXY", Name = "DNS, Proxy & Network Stack Faults", RequiredCapabilities = PlatformCapabilities.WindowsRegistry | PlatformCapabilities.NetworkDiagnostics, Run = ProbeNetworkAndProxy },
+            new ProbeDescriptor { Id = "WIN_PFRO", Name = "Pending File Rename Operations Lock", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbePendingFileRenames },
+            new ProbeDescriptor { Id = "WIN_WMI", Name = "WMI Repository Consistency", RequiredCapabilities = PlatformCapabilities.WindowsWmi, IsHeavy = true, Run = ProbeWmiRepository },
+            new ProbeDescriptor { Id = "WIN_EVENTLOG", Name = "Windows Event Log Crash Patterns", RequiredCapabilities = PlatformCapabilities.WindowsEventLog, IsHeavy = true, Run = ProbeWindowsCrashEvents },
+            new ProbeDescriptor { Id = "WIN_STORAGE", Name = "System Drive, Temp & WER Dump Health", RequiredCapabilities = PlatformCapabilities.WindowsRegistry | PlatformCapabilities.FileSystem, Run = ProbeStorageAndTemp },
+            new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.WindowsRegistry, Run = ProbeIconCacheHealth },
+            new ProbeDescriptor { Id = "WIN_DISM", Name = "Windows Component Store (DISM/SFC)", RequiredCapabilities = PlatformCapabilities.WindowsComponentStore, IsHeavy = true, Run = ProbeComponentStoreHealth },
+
+            // POSIX / Linux / macOS / BSD / Solaris / AIX / Haiku probes (auto-active on non-Windows)
+            new ProbeDescriptor { Id = "POSIX_PATH", Name = "POSIX PATH Hygiene & Security", RequiredCapabilities = PlatformCapabilities.PosixPermissions, PosixOnly = true, Run = ProbePosixPathHygiene },
+            new ProbeDescriptor { Id = "POSIX_SERVICES", Name = "Systemd / Launchd / RC Failed Services", RequiredCapabilities = PlatformCapabilities.ServiceManagement | PlatformCapabilities.PosixPermissions, PosixOnly = true, Run = ProbePosixServicesHealth },
+            new ProbeDescriptor { Id = "POSIX_RESOLV", Name = "POSIX DNS Resolver (/etc/resolv.conf)", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.NetworkDiagnostics, PosixOnly = true, Run = ProbePosixResolverAndDns },
+            new ProbeDescriptor { Id = "POSIX_STORAGE", Name = "POSIX Filesystem Space, Inodes & /tmp Health", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.FileSystem, PosixOnly = true, Run = ProbePosixStorageAndInodes },
+            new ProbeDescriptor { Id = "POSIX_PACKAGES", Name = "Package Manager Integrity (apt/rpm/pacman/brew/pkg)", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.PackageManagement, PosixOnly = true, IsHeavy = true, Run = ProbePosixPackageHealth },
+            new ProbeDescriptor { Id = "POSIX_PERMS", Name = "Critical System File Permissions Audit", RequiredCapabilities = PlatformCapabilities.PosixPermissions, PosixOnly = true, Run = ProbePosixCriticalPermissions }
         };
 
-        internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
         {
-            return Task.Run(() => ScanAll(progress, cancellationToken), cancellationToken);
+            return Task.Run(() => ScanAll(progress, cancellationToken, options), cancellationToken);
         }
 
-        internal static DiagnosticReport ScanAll(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static DiagnosticReport ScanAll(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
         {
-            Stopwatch sw = Stopwatch.StartNew();
-            List<FaultFinding> findings = new List<FaultFinding>();
+            DiagnosticScanOptions opts = options ?? DiagnosticScanOptions.CreateDefault();
+            int maxWorkers = Math.Max(1, Math.Min(opts.MaxConcurrency <= 0 ? Environment.ProcessorCount : opts.MaxConcurrency, 8));
 
-            for (int i = 0; i < Probes.Length; i++)
+            Stopwatch totalSw = Stopwatch.StartNew();
+            List<ProbeDescriptor> runnable = new List<ProbeDescriptor>();
+            ConcurrentBag<ProbeExecutionSummary> telemetry = new ConcurrentBag<ProbeExecutionSummary>();
+
+            foreach (ProbeDescriptor probe in Probes)
             {
-                if (cancellationToken.IsCancellationRequested) break;
-                ProbeDescriptor probe = Probes[i];
-                progress?.Report(new DiagnosticProgress
+                if (probe.PosixOnly && !PlatformManager.IsPosix)
                 {
-                    CurrentStep = i + 1,
-                    TotalSteps = Probes.Length,
-                    CurrentProbe = probe.Name,
-                    StatusMessage = string.Format("Scanning ({0}/{1}): {2}", i + 1, Probes.Length, probe.Name)
-                });
-
-                try
-                {
-                    probe.Run(findings, cancellationToken);
+                    telemetry.Add(new ProbeExecutionSummary { ProbeId = probe.Id, Name = probe.Name, Executed = false, SkippedReason = "POSIX-only probe" });
+                    continue;
                 }
-                catch (OperationCanceledException)
+                if (!probe.PosixOnly && probe.RequiredCapabilities != PlatformCapabilities.None && !PlatformManager.HasCapability(probe.RequiredCapabilities))
                 {
-                    break;
+                    telemetry.Add(new ProbeExecutionSummary { ProbeId = probe.Id, Name = probe.Name, Executed = false, SkippedReason = "Missing capability: " + probe.RequiredCapabilities });
+                    continue;
                 }
-                catch (Exception ex)
+                if (probe.IsHeavy && !opts.IncludeHeavyProbes)
                 {
-                    Logger.LogError("FaultDetectionEngine." + probe.Name, ex.Message, ex.StackTrace);
-                    SelfHealingEngine.CaptureException("FaultDetectionEngine." + probe.Name, ex);
+                    telemetry.Add(new ProbeExecutionSummary { ProbeId = probe.Id, Name = probe.Name, Executed = false, SkippedReason = "Heavy probes disabled" });
+                    continue;
                 }
+                runnable.Add(probe);
             }
 
-            sw.Stop();
-            return BuildReport(findings, sw.ElapsedMilliseconds);
+            // Schedule heavy probes first so they overlap with fast probes for minimum total wall-clock time
+            List<ProbeDescriptor> scheduled = runnable.OrderByDescending(p => p.IsHeavy).ToList();
+            ConcurrentBag<FaultFinding> allFindings = new ConcurrentBag<FaultFinding>();
+            int completed = 0;
+            int totalSteps = scheduled.Count;
+
+            using (SemaphoreSlim gate = new SemaphoreSlim(maxWorkers, maxWorkers))
+            {
+                List<Task> tasks = new List<Task>(scheduled.Count);
+                foreach (ProbeDescriptor probe in scheduled)
+                {
+                    if (cancellationToken.IsCancellationRequested) break;
+                    ProbeDescriptor currentProbe = probe;
+                    tasks.Add(Task.Run(() =>
+                    {
+                        bool acquired = false;
+                        try
+                        {
+                            gate.Wait(cancellationToken);
+                            acquired = true;
+                            if (cancellationToken.IsCancellationRequested) return;
+
+                            Stopwatch probeSw = Stopwatch.StartNew();
+                            List<FaultFinding> localFindings = new List<FaultFinding>();
+                            bool failed = false;
+                            string errorMessage = null;
+
+                            try
+                            {
+                                currentProbe.Run(localFindings, cancellationToken);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return;
+                            }
+                            catch (Exception ex)
+                            {
+                                failed = true;
+                                errorMessage = ex.Message;
+                                Logger.LogError("FaultDetectionEngine." + currentProbe.Name, ex.Message, ex.StackTrace);
+                                SelfHealingEngine.CaptureException("FaultDetectionEngine." + currentProbe.Name, ex);
+                            }
+
+                            probeSw.Stop();
+                            foreach (FaultFinding f in localFindings)
+                            {
+                                if (opts.CategoriesFilter != null && opts.CategoriesFilter.Count > 0 && !opts.CategoriesFilter.Contains(f.Category))
+                                    continue;
+                                if (string.IsNullOrEmpty(f.PlatformScope))
+                                    f.PlatformScope = currentProbe.PosixOnly ? "POSIX" : ((currentProbe.RequiredCapabilities & PlatformCapabilities.WindowsRegistry) != 0 ? "Windows" : "Universal");
+                                allFindings.Add(f);
+                            }
+
+                            telemetry.Add(new ProbeExecutionSummary
+                            {
+                                ProbeId = currentProbe.Id,
+                                Name = currentProbe.Name,
+                                DurationMs = probeSw.ElapsedMilliseconds,
+                                Executed = true,
+                                FindingsCount = localFindings.Count,
+                                Failed = failed,
+                                ErrorMessage = errorMessage
+                            });
+
+                            int done = Interlocked.Increment(ref completed);
+                            progress?.Report(new DiagnosticProgress
+                            {
+                                CurrentStep = done,
+                                TotalSteps = totalSteps,
+                                CurrentProbe = currentProbe.Name,
+                                StatusMessage = string.Format("Scanned ({0}/{1}): {2} ({3} ms)", done, totalSteps, currentProbe.Name, probeSw.ElapsedMilliseconds)
+                            });
+                        }
+                        catch (OperationCanceledException) { }
+                        finally
+                        {
+                            if (acquired) gate.Release();
+                        }
+                    }, cancellationToken));
+                }
+
+                try { Task.WaitAll(tasks.ToArray()); }
+                catch (AggregateException) { }
+            }
+
+            totalSw.Stop();
+            List<FaultFinding> deduped = DeduplicateFindings(allFindings);
+            return BuildReport(deduped, totalSw.ElapsedMilliseconds, telemetry.ToList(), maxWorkers);
+        }
+
+        static List<FaultFinding> DeduplicateFindings(IEnumerable<FaultFinding> findings)
+        {
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<FaultFinding> result = new List<FaultFinding>();
+            foreach (FaultFinding f in findings)
+            {
+                if (f == null) continue;
+                string key = (f.RuleId ?? string.Empty) + "|" + (f.Title ?? string.Empty);
+                if (seen.Add(key)) result.Add(f);
+            }
+            return result;
         }
 
         internal static Task<FixOutcome> FixFindingAsync(FaultFinding finding, CancellationToken cancellationToken = default(CancellationToken))
@@ -136,7 +250,7 @@ namespace Optimizer {
             }
         }
 
-        internal static Task<int> AutoFixAllSafeAsync(IEnumerable<FaultFinding> findings, IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken))
+        internal static Task<int> AutoFixAllSafeAsync(IEnumerable<FaultFinding> findings, IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), bool dryRun = false)
         {
             return Task.Run(() =>
             {
@@ -154,8 +268,15 @@ namespace Optimizer {
                         CurrentStep = i + 1,
                         TotalSteps = targets.Count,
                         CurrentProbe = item.Title,
-                        StatusMessage = string.Format("Auto-fixing ({0}/{1}): {2}", i + 1, targets.Count, item.Title)
+                        StatusMessage = string.Format("{0} ({1}/{2}): {3}", dryRun ? "Simulating fix" : "Auto-fixing", i + 1, targets.Count, item.Title)
                     });
+
+                    if (dryRun)
+                    {
+                        item.FixResultMessage = "[DRY-RUN] Would apply: " + item.RecommendedAction;
+                        fixedCount++;
+                        continue;
+                    }
 
                     FixOutcome outcome = FixFinding(item, cancellationToken);
                     if (outcome.Succeeded) fixedCount++;
@@ -182,18 +303,31 @@ namespace Optimizer {
             return Math.Max(0, Math.Min(100, score));
         }
 
-        internal static DiagnosticReport BuildReport(List<FaultFinding> findings, long durationMs)
+        internal static DiagnosticReport BuildReport(List<FaultFinding> findings, long durationMs, List<ProbeExecutionSummary> telemetry = null, int parallelWorkers = 1)
         {
             List<FaultFinding> ordered = (findings ?? new List<FaultFinding>())
                 .OrderByDescending(f => f.Severity)
                 .ThenBy(f => f.Category)
+                .ThenBy(f => f.RuleId)
                 .ToList();
+
+            List<ProbeExecutionSummary> orderedTelemetry = (telemetry ?? new List<ProbeExecutionSummary>())
+                .OrderByDescending(t => t.Executed)
+                .ThenByDescending(t => t.DurationMs)
+                .ToList();
+
+            PlatformInfo platform = PlatformManager.Current;
 
             return new DiagnosticReport
             {
                 GeneratedAt = DateTime.Now,
                 OptimizerVersion = Program.GetCurrentVersionTostring(),
-                OsDetails = Utilities.GetWindowsDetails(),
+                OsDetails = platform.OsName,
+                PlatformFamily = platform.Family.ToString(),
+                PlatformArchitecture = platform.Architecture,
+                ParallelWorkers = parallelWorkers,
+                ExecutedProbesCount = orderedTelemetry.Count(t => t.Executed),
+                SkippedProbesCount = orderedTelemetry.Count(t => !t.Executed),
                 HealthScore = CalculateHealthScore(ordered),
                 ScanDurationMs = durationMs,
                 CriticalCount = ordered.Count(f => f.Severity == FaultSeverity.Critical && f.Status != FaultStatus.Fixed),
@@ -201,6 +335,7 @@ namespace Optimizer {
                 InfoCount = ordered.Count(f => f.Severity == FaultSeverity.Info && f.Status != FaultStatus.Fixed),
                 FixedCount = ordered.Count(f => f.Status == FaultStatus.Fixed),
                 Findings = ordered,
+                ProbeTelemetry = orderedTelemetry,
                 RuntimeIncidents = SelfHealingEngine.GetIncidentsSnapshot()
             };
         }
@@ -220,9 +355,9 @@ namespace Optimizer {
             sb.AppendLine();
             sb.AppendLine("- **Generated:** " + report.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
             sb.AppendLine("- **Optimizer Version:** " + report.OptimizerVersion);
-            sb.AppendLine("- **OS:** " + report.OsDetails);
+            sb.AppendLine("- **OS:** " + report.OsDetails + " (" + report.PlatformFamily + " / " + report.PlatformArchitecture + ")");
             sb.AppendLine("- **Health Score:** " + report.HealthScore + "/100");
-            sb.AppendLine("- **Scan Duration:** " + report.ScanDurationMs + " ms");
+            sb.AppendLine("- **Scan Duration:** " + report.ScanDurationMs + " ms (parallel workers: " + report.ParallelWorkers + ", executed: " + report.ExecutedProbesCount + ", skipped: " + report.SkippedProbesCount + ")");
             sb.AppendLine("- **Summary:** " + report.CriticalCount + " critical, " + report.WarningCount + " warning, " + report.InfoCount + " info, " + report.FixedCount + " fixed");
             sb.AppendLine();
 

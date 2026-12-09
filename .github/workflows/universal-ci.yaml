@@ -1,0 +1,59 @@
+name: Universal Cross-OS CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  universal-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x64
+          - os: macos-latest
+            name: macos-arm64
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & test on Unix (Linux / macOS)
+        if: runner.os != 'Windows'
+        working-directory: universal
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          ./optimizer-uni info
+          ./optimizer-uni hardware
+          ./optimizer-uni diagnose --json > diag.json
+          ./optimizer-uni-bare info
+          ./optimizer-uni-bare diagnose --json > diag-bare.json
+
+      - name: Build & test on Windows (MSVC)
+        if: runner.os == 'Windows'
+        working-directory: universal
+        shell: cmd
+        run: |
+          call build.bat
+          optimizer-uni.exe info
+          optimizer-uni.exe hardware
+          optimizer-uni.exe diagnose --json > diag.json
+          optimizer-uni-bare.exe info
+          optimizer-uni-bare.exe diagnose --json > diag-bare.json
+
+  windows-desktop-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - name: Restore & Build Optimizer.sln
+        shell: pwsh
+        run: |
+          nuget restore .\Optimizer.sln -NonInteractive
+          msbuild .\Optimizer.sln /t:Rebuild /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal

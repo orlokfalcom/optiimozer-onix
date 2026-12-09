@@ -13,6 +13,7 @@ namespace Optimizer {
 
         private static void LogErrorSilent(string functionName, string errorMessage, string errorStackTrace)
         {
+            if (_silentReportLog == null) InitializeSilentReport();
             _silentReportLog.AppendLine(string.Format("[ERROR] [{0}] in function [{1}]", DateTime.Now.ToString(), functionName));
             _silentReportLog.AppendLine();
             _silentReportLog.AppendLine(errorMessage);

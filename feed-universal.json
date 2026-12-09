@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 2,
+  "description": "Cross-OS Universal Software Catalog supporting Windows, Linux, macOS, BSD, and Haiku package managers.",
+  "apps": [
+    {
+      "id": "firefox",
+      "title": "Mozilla Firefox",
+      "group": "Internet",
+      "packages": {
+        "windows": { "winget": "Mozilla.Firefox", "choco": "firefox", "url64": "https://download.mozilla.org/?product=firefox-latest&os=win64&lang=en-US" },
+        "linux": { "apt": "firefox", "dnf": "firefox", "pacman": "firefox", "flatpak": "org.mozilla.firefox", "apk": "firefox" },
+        "macos": { "brew": "--cask firefox" },
+        "freebsd": { "pkg": "firefox" },
+        "openbsd": { "pkg_add": "firefox" },
+        "haiku": { "pkgman": "webpositive" }
+      }
+    },
+    {
+      "id": "vscode",
+      "title": "Visual Studio Code",
+      "group": "Coding",
+      "packages": {
+        "windows": { "winget": "Microsoft.VisualStudioCode", "choco": "vscode", "url64": "https://code.visualstudio.com/sha/download?build=stable&os=win32-x64-user" },
+        "linux": { "apt": "code", "dnf": "code", "pacman": "code", "flatpak": "com.visualstudio.code" },
+        "macos": { "brew": "--cask visual-studio-code" },
+        "freebsd": { "pkg": "vscode" }
+      }
+    },
+    {
+      "id": "vlc",
+      "title": "VLC Media Player",
+      "group": "GraphicsSound",
+      "packages": {
+        "windows": { "winget": "VideoLAN.VLC", "choco": "vlc" },
+        "linux": { "apt": "vlc", "dnf": "vlc", "pacman": "vlc", "flatpak": "org.videolan.VLC", "apk": "vlc" },
+        "macos": { "brew": "--cask vlc" },
+        "freebsd": { "pkg": "vlc" },
+        "haiku": { "pkgman": "vlc" }
+      }
+    },
+    {
+      "id": "7zip",
+      "title": "7-Zip / p7zip",
+      "group": "SystemTools",
+      "packages": {
+        "windows": { "winget": "7zip.7zip", "choco": "7zip" },
+        "linux": { "apt": "7zip", "dnf": "p7zip", "pacman": "7zip", "apk": "7zip" },
+        "macos": { "brew": "sevenzip" },
+        "freebsd": { "pkg": "7-zip" },
+        "openbsd": { "pkg_add": "p7zip" },
+        "haiku": { "pkgman": "p7zip" }
+      }
+    },
+    {
+      "id": "git",
+      "title": "Git",
+      "group": "Coding",
+      "packages": {
+        "windows": { "winget": "Git.Git", "choco": "git" },
+        "linux": { "apt": "git", "dnf": "git", "pacman": "git", "apk": "git" },
+        "macos": { "brew": "git" },
+        "freebsd": { "pkg": "git" },
+        "openbsd": { "pkg_add": "git" },
+        "haiku": { "pkgman": "git" }
+      }
+    },
+    {
+      "id": "python3",
+      "title": "Python 3",
+      "group": "Coding",
+      "packages": {
+        "windows": { "winget": "Python.Python.3.12", "choco": "python" },
+        "linux": { "apt": "python3", "dnf": "python3", "pacman": "python", "apk": "python3" },
+        "macos": { "brew": "python" },
+        "freebsd": { "pkg": "python3" },
+        "openbsd": { "pkg_add": "python3" },
+        "haiku": { "pkgman": "python3" }
+      }
+    },
+    {
+      "id": "wireshark",
+      "title": "Wireshark",
+      "group": "Internet",
+      "packages": {
+        "windows": { "winget": "WiresharkFoundation.Wireshark", "choco": "wireshark" },
+        "linux": { "apt": "wireshark", "dnf": "wireshark", "pacman": "wireshark-qt", "flatpak": "org.wireshark.Wireshark" },
+        "macos": { "brew": "--cask wireshark" },
+        "freebsd": { "pkg": "wireshark" }
+      }
+    },
+    {
+      "id": "gimp",
+      "title": "GIMP",
+      "group": "GraphicsSound",
+      "packages": {
+        "windows": { "winget": "GIMP.GIMP", "choco": "gimp" },
+        "linux": { "apt": "gimp", "dnf": "gimp", "pacman": "gimp", "flatpak": "org.gimp.GIMP" },
+        "macos": { "brew": "--cask gimp" },
+        "freebsd": { "pkg": "gimp" }
+      }
+    }
+  ]
+}

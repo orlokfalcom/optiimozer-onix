@@ -31,13 +31,14 @@ namespace Optimizer {
                 Id = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 6),
                 CreatedAt = DateTime.Now,
                 RuleId = ruleId ?? string.Empty,
-                Description = description ?? string.Empty
+                Description = description ?? string.Empty,
+                PlatformFamily = PlatformManager.Family.ToString()
             };
         }
 
         internal static void CaptureRegistryValue(RollbackSnapshot snapshot, bool localMachine, string subKey, string valueName)
         {
-            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(subKey)) return;
+            if (!PlatformManager.IsWindows || snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(subKey)) return;
 
             try
             {
@@ -96,6 +97,46 @@ namespace Optimizer {
             {
                 Logger.LogError("RollbackManager.CaptureFile", ex.Message, ex.StackTrace);
             }
+        }
+
+        internal static void CaptureServiceState(RollbackSnapshot snapshot, string serviceName)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(serviceName)) return;
+            try
+            {
+                string state = PlatformManager.GetServiceState(serviceName);
+                snapshot.Records.Add(new RollbackActionRecord
+                {
+                    ActionType = "ServiceState",
+                    ServiceName = serviceName,
+                    PreviousState = state
+                });
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("RollbackManager.CaptureServiceState", ex.Message, ex.StackTrace);
+            }
+        }
+
+        internal static void CaptureSysctlValue(RollbackSnapshot snapshot, string key, string previousValue)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(key)) return;
+            snapshot.Records.Add(new RollbackActionRecord
+            {
+                ActionType = "Sysctl",
+                SysctlKey = key,
+                SysctlPreviousValue = previousValue ?? string.Empty
+            });
+        }
+
+        internal static void CaptureRevertCommand(RollbackSnapshot snapshot, string command)
+        {
+            if (snapshot == null || !BackupsEnabled || string.IsNullOrWhiteSpace(command)) return;
+            snapshot.Records.Add(new RollbackActionRecord
+            {
+                ActionType = "Command",
+                RevertCommand = command
+            });
         }
 
         internal static string CommitSnapshot(RollbackSnapshot snapshot)
@@ -166,7 +207,7 @@ namespace Optimizer {
                         RollbackActionRecord rec = snap.Records[i];
                         try
                         {
-                            if (rec.ActionType == "RegistryValue")
+                            if (rec.ActionType == "RegistryValue" && PlatformManager.IsWindows)
                             {
                                 RestoreRegistryRecord(rec);
                                 restored++;
@@ -174,6 +215,24 @@ namespace Optimizer {
                             else if (rec.ActionType == "File")
                             {
                                 RestoreFileRecord(rec);
+                                restored++;
+                            }
+                            else if (rec.ActionType == "ServiceState")
+                            {
+                                bool shouldStart = string.Equals(rec.PreviousState, "Running", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(rec.PreviousState, "active", StringComparison.OrdinalIgnoreCase);
+                                PlatformManager.SetServiceState(rec.ServiceName, shouldStart);
+                                restored++;
+                            }
+                            else if (rec.ActionType == "Sysctl")
+                            {
+                                string ignored;
+                                PlatformManager.SetSysctlValue(rec.SysctlKey, rec.SysctlPreviousValue, out ignored);
+                                restored++;
+                            }
+                            else if (rec.ActionType == "Command" && !string.IsNullOrWhiteSpace(rec.RevertCommand))
+                            {
+                                PlatformManager.RunCommand(rec.RevertCommand, 30000);
                                 restored++;
                             }
                         }

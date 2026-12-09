@@ -3,13 +3,13 @@ using System.Text;
 
 namespace Optimizer {
     internal static class CoreHelper {
-        internal readonly static string CoreFolder = CleanHelper.ProgramData + "\\Optimizer\\";
-        internal readonly static string ReadyMadeMenusFolder = CleanHelper.ProgramData + "\\Optimizer\\ReadyMadeMenus\\";
-        internal readonly static string ScriptsFolder = CleanHelper.ProgramData + "\\Optimizer\\Required\\";
-        internal readonly static string ExtractedIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\ExtractedIcons\\";
-        internal readonly static string FavIconsFolder = CleanHelper.ProgramData + "\\Optimizer\\FavIcons\\";
-        internal readonly static string StartupItemsBackupFolder = CleanHelper.ProgramData + "\\Optimizer\\StartupBackup\\";
-        internal readonly static string RepairBackupsFolder = CleanHelper.ProgramData + "\\Optimizer\\RepairBackups\\";
+        internal readonly static string CoreFolder = PlatformManager.DataDirectory + Path.DirectorySeparatorChar;
+        internal readonly static string ReadyMadeMenusFolder = Path.Combine(PlatformManager.DataDirectory, "ReadyMadeMenus") + Path.DirectorySeparatorChar;
+        internal readonly static string ScriptsFolder = Path.Combine(PlatformManager.DataDirectory, "Required") + Path.DirectorySeparatorChar;
+        internal readonly static string ExtractedIconsFolder = Path.Combine(PlatformManager.DataDirectory, "ExtractedIcons") + Path.DirectorySeparatorChar;
+        internal readonly static string FavIconsFolder = Path.Combine(PlatformManager.DataDirectory, "FavIcons") + Path.DirectorySeparatorChar;
+        internal readonly static string StartupItemsBackupFolder = Path.Combine(PlatformManager.DataDirectory, "StartupBackup") + Path.DirectorySeparatorChar;
+        internal readonly static string RepairBackupsFolder = Path.Combine(PlatformManager.DataDirectory, "RepairBackups") + Path.DirectorySeparatorChar;
 
         readonly static string[] readyMadeMenusItems =
         {
@@ -97,6 +97,8 @@ namespace Optimizer {
             {
                 Directory.CreateDirectory(RepairBackupsFolder);
             }
+
+            if (!PlatformManager.IsWindows) return;
 
             for (int i = 0; i < readyMadeMenusItems.Length; i++)
             {

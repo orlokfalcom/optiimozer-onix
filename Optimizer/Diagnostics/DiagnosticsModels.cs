@@ -17,7 +17,10 @@ namespace Optimizer {
         NetworkStack = 3,
         RegistryAndShell = 4,
         SystemIntegrity = 5,
-        StorageAndCache = 6
+        StorageAndCache = 6,
+        SecurityAndPermissions = 7,
+        PackagesAndUpdates = 8,
+        ResourcePressure = 9
     }
 
     public enum FaultStatus {
@@ -34,20 +37,48 @@ namespace Optimizer {
         ManualGuided = 2
     }
 
+    public sealed class DiagnosticScanOptions {
+        public int MaxConcurrency { get; set; }
+        public bool IncludeHeavyProbes { get; set; }
+        public HashSet<FaultCategory> CategoriesFilter { get; set; }
+
+        public static DiagnosticScanOptions CreateDefault()
+        {
+            return new DiagnosticScanOptions
+            {
+                MaxConcurrency = Math.Max(2, Math.Min(Environment.ProcessorCount, 8)),
+                IncludeHeavyProbes = true
+            };
+        }
+    }
+
+    public sealed class ProbeExecutionSummary {
+        public string ProbeId { get; set; }
+        public string Name { get; set; }
+        public long DurationMs { get; set; }
+        public bool Executed { get; set; }
+        public string SkippedReason { get; set; }
+        public int FindingsCount { get; set; }
+        public bool Failed { get; set; }
+        public string ErrorMessage { get; set; }
+    }
+
     public sealed class FixOutcome {
         public bool Succeeded { get; set; }
         public string Summary { get; set; }
         public string RollbackId { get; set; }
         public bool RequiresRestart { get; set; }
+        public bool IsDryRun { get; set; }
 
-        public static FixOutcome Ok(string summary, string rollbackId = null, bool requiresRestart = false)
+        public static FixOutcome Ok(string summary, string rollbackId = null, bool requiresRestart = false, bool isDryRun = false)
         {
             return new FixOutcome
             {
                 Succeeded = true,
                 Summary = summary ?? string.Empty,
                 RollbackId = rollbackId,
-                RequiresRestart = requiresRestart
+                RequiresRestart = requiresRestart,
+                IsDryRun = isDryRun
             };
         }
 
@@ -78,6 +109,7 @@ namespace Optimizer {
         public DateTime DetectedAt { get; set; }
         public DateTime? FixedAt { get; set; }
         public bool RequiresRestart { get; set; }
+        public string PlatformScope { get; set; }
 
         [JsonIgnore]
         public bool Selected { get; set; }
@@ -124,6 +156,11 @@ namespace Optimizer {
         public DateTime GeneratedAt { get; set; }
         public string OptimizerVersion { get; set; }
         public string OsDetails { get; set; }
+        public string PlatformFamily { get; set; }
+        public string PlatformArchitecture { get; set; }
+        public int ParallelWorkers { get; set; }
+        public int ExecutedProbesCount { get; set; }
+        public int SkippedProbesCount { get; set; }
         public int HealthScore { get; set; }
         public long ScanDurationMs { get; set; }
         public int CriticalCount { get; set; }
@@ -131,11 +168,12 @@ namespace Optimizer {
         public int InfoCount { get; set; }
         public int FixedCount { get; set; }
         public List<FaultFinding> Findings { get; set; } = new List<FaultFinding>();
+        public List<ProbeExecutionSummary> ProbeTelemetry { get; set; } = new List<ProbeExecutionSummary>();
         public List<RuntimeIncident> RuntimeIncidents { get; set; } = new List<RuntimeIncident>();
     }
 
     public sealed class RollbackActionRecord {
-        public string ActionType { get; set; } // "RegistryValue", "File"
+        public string ActionType { get; set; } // "RegistryValue", "File", "ServiceState", "Sysctl", "Command"
         public string Hive { get; set; } // "HKLM", "HKCU"
         public string SubKey { get; set; }
         public string ValueName { get; set; }
@@ -144,6 +182,11 @@ namespace Optimizer {
         public string SerializedValue { get; set; }
         public string OriginalFilePath { get; set; }
         public string BackupFilePath { get; set; }
+        public string ServiceName { get; set; }
+        public string PreviousState { get; set; }
+        public string SysctlKey { get; set; }
+        public string SysctlPreviousValue { get; set; }
+        public string RevertCommand { get; set; }
     }
 
     public sealed class RollbackSnapshot {
@@ -151,6 +194,7 @@ namespace Optimizer {
         public DateTime CreatedAt { get; set; }
         public string RuleId { get; set; }
         public string Description { get; set; }
+        public string PlatformFamily { get; set; }
         public bool Restored { get; set; }
         public List<RollbackActionRecord> Records { get; set; } = new List<RollbackActionRecord>();
     }
