@@ -14,7 +14,7 @@ namespace Optimizer {
         /// Version properties. Do NOT leave them empty
         /// </summary>
         internal readonly static float Major = 17;
-        internal readonly static float Minor = 2;
+        internal readonly static float Minor = 3;
         internal readonly static bool EXPERIMENTAL_BUILD = false;
 
         internal static string GetCurrentVersionTostring()
@@ -207,6 +207,40 @@ namespace Optimizer {
                         Thread.Sleep(Math.Max(1, intervalSec) * 1000);
                     }
                     Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/serve" || arg == "--serve")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string host = ParseStringSwitch(switches, "host", "127.0.0.1");
+                    int port = ParseIntSwitch(switches, "port", 8787);
+                    string token = ParseStringSwitch(switches, "token", null);
+                    bool requireAuth = !string.IsNullOrEmpty(token)
+                        || switches.Any(s => string.Equals(s.Trim(), "--auth", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/auth", StringComparison.OrdinalIgnoreCase));
+                    using (EmbeddedDashboardServer srv = new EmbeddedDashboardServer())
+                    {
+                        srv.RunBlocking(host, port, token, requireAuth);
+                    }
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/fleet" || arg == "--fleet")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string nodesCsv = ParseStringSwitch(switches, "nodes", string.Empty);
+                    string sshCsv = ParseStringSwitch(switches, "ssh", string.Empty);
+                    string action = ParseStringSwitch(switches, "action", "scan");
+                    string token = ParseStringSwitch(switches, "token", null);
+                    bool asJson = switches.Any(s => string.Equals(s.Trim(), "--json", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/json", StringComparison.OrdinalIgnoreCase));
+                    string[] httpNodes = nodesCsv.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                    string[] sshNodes = sshCsv.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                    FleetReport frep = FleetOrchestrator.ScanFleetAsync(httpNodes, sshNodes, action, token, scanOpts.FastMode, scanOpts.DryRun, default(CancellationToken)).GetAwaiter().GetResult();
+                    Console.WriteLine(asJson ? FleetOrchestrator.FormatJson(frep) : FleetOrchestrator.FormatMarkdown(frep));
+                    Environment.Exit((frep.ReachableCount == 0 || frep.TotalCritical > 0) ? 2 : 0);
                     return;
                 }
 
@@ -483,6 +517,14 @@ namespace Optimizer {
 
         private static int ParseIntSwitch(string[] switches, string name, int fallback)
         {
+            string val = ParseStringSwitch(switches, name, null);
+            if (val != null && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                return parsed;
+            return fallback;
+        }
+
+        private static string ParseStringSwitch(string[] switches, string name, string fallback)
+        {
             if (switches == null || string.IsNullOrEmpty(name)) return fallback;
             string p1 = "--" + name + "=";
             string p2 = "/" + name + "=";
@@ -490,11 +532,8 @@ namespace Optimizer {
             {
                 if (string.IsNullOrWhiteSpace(raw)) continue;
                 string s = raw.Trim();
-                string val = null;
-                if (s.StartsWith(p1, StringComparison.OrdinalIgnoreCase)) val = s.Substring(p1.Length);
-                else if (s.StartsWith(p2, StringComparison.OrdinalIgnoreCase)) val = s.Substring(p2.Length);
-                if (val != null && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
-                    return parsed;
+                if (s.StartsWith(p1, StringComparison.OrdinalIgnoreCase)) return s.Substring(p1.Length).Trim('"');
+                if (s.StartsWith(p2, StringComparison.OrdinalIgnoreCase)) return s.Substring(p2.Length).Trim('"');
             }
             return fallback;
         }

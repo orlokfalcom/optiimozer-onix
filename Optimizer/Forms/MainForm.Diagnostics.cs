@@ -11,21 +11,23 @@ using System.Windows.Forms;
 
 namespace Optimizer {
     public sealed partial class MainForm {
-        enum DiagViewMode { All, Critical, AutoFixable, Fixed, Telemetry, RuntimeLog }
+        enum DiagViewMode { All, Critical, AutoFixable, Fixed, Telemetry, Fleet, RuntimeLog }
 
         TabPage diagnosticsTab;
         ToolStripMenuItem trayDiagnostics;
         CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
         StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
         FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
-        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
-        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterRuntime, _diagToggleSelect;
+        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterFleet, _diagFilterRuntime, _diagToggleSelect;
         TextBox _diagSearch;
         BusyBar _diagBusy;
         FaultList _diagFaultList;
         MoonList _diagRuntimeList;
 
         DiagnosticReport _diagLastReport;
+        FleetReport _diagLastFleetReport;
+        EmbeddedDashboardServer _embeddedServer;
         readonly List<FaultFinding> _diagAllFindings = new List<FaultFinding>();
         CancellationTokenSource _diagCts;
         DiagViewMode _diagMode = DiagViewMode.All;
@@ -68,9 +70,11 @@ namespace Optimizer {
             _diagFixSelectedBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagRollbackBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagExportBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
-            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn });
+            _diagWebServerBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagFleetScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn });
 
-            // Findings / Telemetry / Runtime Log Card
+            // Findings / Telemetry / Fleet / Runtime Log Card
             _diagListCard = NewCard(diagnosticsTab);
             _diagListCap = NewLabel(_diagListCard, 11f, Typography.Weight.Semibold, LabelTone.Primary);
             _diagCount = NewLabel(_diagListCard, 9f, Typography.Weight.Regular, LabelTone.Secondary);
@@ -80,6 +84,7 @@ namespace Optimizer {
             _diagFilterAuto = NewLink(_diagListCard);
             _diagFilterFixed = NewLink(_diagListCard);
             _diagFilterTelemetry = NewLink(_diagListCard);
+            _diagFilterFleet = NewLink(_diagListCard);
             _diagFilterRuntime = NewLink(_diagListCard);
             _diagToggleSelect = NewLink(_diagListCard);
             _diagSearch = new TextBox { Font = Typography.Get(10f, Typography.Weight.Regular) };
@@ -106,6 +111,8 @@ namespace Optimizer {
             _diagFixSingleBtn.Click += async (s, e) => await RunFixSingleAsync();
             _diagRollbackBtn.Click += (s, e) => RunRollbackLastFix();
             _diagExportBtn.Click += (s, e) => ExportDiagnosticsReport();
+            _diagWebServerBtn.Click += (s, e) => ToggleEmbeddedDashboardServer();
+            _diagFleetScanBtn.Click += async (s, e) => await RunFleetOrchestrationDialogAsync();
             _diagClearRuntimeBtn.Click += (s, e) => { SelfHealingEngine.ClearIncidents(); RefreshDiagnosticsRuntimeList(); UpdateDiagnosticsStats(); };
 
             _diagFilterAll.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.All);
@@ -113,6 +120,7 @@ namespace Optimizer {
             _diagFilterAuto.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.AutoFixable);
             _diagFilterFixed.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fixed);
             _diagFilterTelemetry.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Telemetry);
+            _diagFilterFleet.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.Fleet);
             _diagFilterRuntime.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.RuntimeLog);
             _diagToggleSelect.LinkClicked += (s, e) =>
             {
@@ -169,6 +177,7 @@ namespace Optimizer {
             FormClosed += (s, e) =>
             {
                 SelfHealingEngine.HealthChanged -= OnSelfHealingHealthChanged;
+                if (_embeddedServer != null) { _embeddedServer.Dispose(); _embeddedServer = null; }
                 if (_diagCts != null) { _diagCts.Cancel(); _diagCts.Dispose(); _diagCts = null; }
                 if (_diagMetricsTimer != null) { _diagMetricsTimer.Stop(); _diagMetricsTimer.Dispose(); _diagMetricsTimer = null; }
                 SelfHealingEngine.Shutdown();
@@ -212,6 +221,10 @@ namespace Optimizer {
             _diagFixSelectedBtn.Text = T("diagFixSelected", "Fix Selected");
             _diagRollbackBtn.Text = T("diagRollback", "Rollback Last Fix");
             _diagExportBtn.Text = T("diagExport", "Export Report");
+            _diagWebServerBtn.Text = (_embeddedServer != null && _embeddedServer.IsRunning)
+                ? T("diagStopWebApi", "Stop Web API")
+                : T("diagStartWebApi", "Start Web API");
+            _diagFleetScanBtn.Text = T("diagFleetScan", "Fleet Scan");
             _diagFixSingleBtn.Text = T("diagFixThis", "Fix This Issue");
             _diagClearRuntimeBtn.Text = T("diagClearHistory", "Clear History");
 
@@ -219,18 +232,21 @@ namespace Optimizer {
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
                 : (_diagMode == DiagViewMode.Telemetry
                     ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
-                    : T("diagFindingsCap", "Detected System & Application Faults"));
+                    : (_diagMode == DiagViewMode.Fleet
+                        ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
+                        : T("diagFindingsCap", "Detected System & Application Faults")));
             _diagFilterAll.Text = T("diagFilterAll", "All");
             _diagFilterCrit.Text = T("diagFilterCritical", "Critical");
             _diagFilterAuto.Text = T("diagFilterAutoFix", "Auto-Fixable");
             _diagFilterFixed.Text = T("diagFilterFixed", "Fixed");
             _diagFilterTelemetry.Text = T("diagFilterTelemetry", "Telemetry");
+            _diagFilterFleet.Text = T("diagFilterFleet", "Fleet");
             _diagFilterRuntime.Text = T("diagFilterRuntime", "Runtime Self-Healing");
             _diagToggleSelect.Text = T("diagSelectAll", "Toggle selection");
 
             SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 26 parallel capability-gated probes across your OS and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 29 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
 
             _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
@@ -241,7 +257,7 @@ namespace Optimizer {
         void SetDiagViewMode(DiagViewMode mode)
         {
             _diagMode = mode;
-            bool listView = mode == DiagViewMode.RuntimeLog || mode == DiagViewMode.Telemetry;
+            bool listView = mode == DiagViewMode.RuntimeLog || mode == DiagViewMode.Telemetry || mode == DiagViewMode.Fleet;
             _diagFaultList.Visible = !listView;
             _diagToggleSelect.Visible = !listView;
             _diagSearch.Visible = !listView;
@@ -253,7 +269,9 @@ namespace Optimizer {
                 ? T("diagRuntimeCap", "Runtime Self-Healing & Watchdog Log")
                 : (mode == DiagViewMode.Telemetry
                     ? T("diagTelemetryCap", "Parallel Probe Execution Telemetry")
-                    : T("diagFindingsCap", "Detected System & Application Faults"));
+                    : (mode == DiagViewMode.Fleet
+                        ? T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator")
+                        : T("diagFindingsCap", "Detected System & Application Faults")));
 
             if (mode == DiagViewMode.RuntimeLog)
             {
@@ -264,11 +282,148 @@ namespace Optimizer {
             {
                 RefreshDiagnosticsTelemetryList();
             }
+            else if (mode == DiagViewMode.Fleet)
+            {
+                RefreshDiagnosticsFleetList();
+            }
             else
             {
                 ApplyDiagnosticsFilter();
             }
             LayoutDiagnosticsTab();
+        }
+
+        void RefreshDiagnosticsFleetList()
+        {
+            if (_diagRuntimeList == null) return;
+            _diagRuntimeList.BeginUpdate();
+            _diagRuntimeList.Items.Clear();
+            if (_diagLastFleetReport == null || _diagLastFleetReport.Nodes == null || _diagLastFleetReport.Nodes.Count == 0)
+            {
+                _diagMetricsLbl.Text = T("diagFleetHint", "Use \"Fleet Scan\" to query remote Linux, macOS, Windows, or BSD Optimizer agents via HTTP/HTTPS or SSH.");
+                _diagRuntimeList.Items.Add(T("diagNoFleetData", "No remote fleet scan executed yet."));
+                _diagCount.Text = "0 nodes";
+            }
+            else
+            {
+                _diagMetricsLbl.Text = string.Format(CultureInfo.InvariantCulture,
+                    "Fleet: {0}/{1} online  |  Avg Health: {2}/100 (Min: {3})  |  Crit: {4}  |  Warn: {5}  |  {6} ms",
+                    _diagLastFleetReport.ReachableCount, _diagLastFleetReport.NodeCount,
+                    _diagLastFleetReport.AvgHealthScore, _diagLastFleetReport.MinHealthScore,
+                    _diagLastFleetReport.TotalCritical, _diagLastFleetReport.TotalWarning,
+                    _diagLastFleetReport.DurationMs);
+                foreach (FleetNodeResult n in _diagLastFleetReport.Nodes)
+                {
+                    string status = n.Reachable
+                        ? string.Format(CultureInfo.InvariantCulture, "[OK] Score {0}/100 | Crit: {1} Warn: {2} Fixed: {3} | {4} ms",
+                            n.HealthScore, n.CriticalCount, n.WarningCount, n.FixedCount, n.LatencyMs)
+                        : ("[OFFLINE] " + (string.IsNullOrEmpty(n.Error) ? "Unreachable" : n.Error));
+                    string osInfo = string.IsNullOrEmpty(n.Platform) ? n.Transport.ToUpperInvariant() : (n.Platform + "/" + n.Transport.ToUpperInvariant());
+                    _diagRuntimeList.Items.Add(string.Format(CultureInfo.InvariantCulture, "{0} ({1}) — {2}", n.Target, osInfo, status));
+                }
+                _diagCount.Text = string.Format(CultureInfo.InvariantCulture, "{0} node(s)", _diagLastFleetReport.NodeCount);
+            }
+            _diagRuntimeList.EndUpdate();
+        }
+
+        void ToggleEmbeddedDashboardServer()
+        {
+            try
+            {
+                if (_embeddedServer != null && _embeddedServer.IsRunning)
+                {
+                    _embeddedServer.Stop();
+                    _diagWebServerBtn.Text = T("diagStartWebApi", "Start Web API");
+                    _diagStatus.Text = T("diagWebApiStopped", "Embedded Web Dashboard & REST API server stopped.");
+                    LayoutDiagnosticsTab();
+                    return;
+                }
+
+                if (_embeddedServer == null) _embeddedServer = new EmbeddedDashboardServer();
+                _embeddedServer.Start("127.0.0.1", 8787, null, requireAuth: true);
+                _diagWebServerBtn.Text = T("diagStopWebApi", "Stop Web API");
+                _diagStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                    "Web Dashboard active at {0}  |  192-bit Bearer Token: {1}  |  Prometheus: /api/metrics",
+                    _embeddedServer.DashboardUrl, _embeddedServer.ActiveToken);
+                LayoutDiagnosticsTab();
+
+                string msg = string.Format(CultureInfo.InvariantCulture,
+                    "Embedded Web Dashboard & REST API started!\n\nURL: {0}\nPrometheus Metrics: {0}api/metrics\n192-bit Bearer Token:\n{1}\n\nOpen the dashboard in your browser now? (Token will be copied to clipboard.)",
+                    _embeddedServer.DashboardUrl, _embeddedServer.ActiveToken);
+                try { Clipboard.SetText(_embeddedServer.ActiveToken); } catch { }
+                if (FluentMessageBox.Show(msg, "Optimizer Web Dashboard", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                {
+                    Process.Start(_embeddedServer.DashboardUrl);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("MainForm.ToggleEmbeddedDashboardServer", ex.Message, ex.StackTrace);
+                FluentMessageBox.Show("Failed to start embedded Web API server: " + ex.Message, "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        async Task RunFleetOrchestrationDialogAsync()
+        {
+            if (_diagBusyFlag) return;
+            string defaultNodes = (_embeddedServer != null && _embeddedServer.IsRunning)
+                ? _embeddedServer.DashboardUrl.TrimEnd('/')
+                : "http://127.0.0.1:8787";
+            string defaultToken = (_embeddedServer != null && _embeddedServer.IsRunning) ? _embeddedServer.ActiveToken : string.Empty;
+
+            using (Form dlg = new Form())
+            {
+                dlg.Text = T("diagFleetCap", "Multi-OS Remote Fleet Orchestrator");
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ClientSize = new Size(Draw.SI(520), Draw.SI(265));
+                Palette pal = ThemeManager.Current;
+                dlg.BackColor = pal.WindowBg;
+                dlg.ForeColor = pal.TextPrimary;
+
+                Label lHttp = new Label { Text = "HTTP/HTTPS Agent URLs (comma-separated):", Left = Draw.SI(16), Top = Draw.SI(14), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                TextBox tbHttp = new TextBox { Text = defaultNodes, Left = Draw.SI(16), Top = Draw.SI(36), Width = Draw.SI(488), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                Label lSsh = new Label { Text = "SSH Agent Targets (optional, e.g. ops@10.0.0.2,root@linux-01):", Left = Draw.SI(16), Top = Draw.SI(70), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                TextBox tbSsh = new TextBox { Left = Draw.SI(16), Top = Draw.SI(92), Width = Draw.SI(488), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                Label lTok = new Label { Text = "Bearer Auth Token (optional):", Left = Draw.SI(16), Top = Draw.SI(126), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                TextBox tbTok = new TextBox { Text = defaultToken, UseSystemPasswordChar = true, Left = Draw.SI(16), Top = Draw.SI(148), Width = Draw.SI(488), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                CheckBox chkSimFix = new CheckBox { Text = "Simulate Safe Auto-Fix (--dry-run) across fleet nodes", Left = Draw.SI(16), Top = Draw.SI(184), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                FluentButton btnOk = new FluentButton { Text = "Run Fleet Scan", Kind = ButtonKind.Primary, DialogResult = DialogResult.OK, Left = Draw.SI(288), Top = Draw.SI(218), Width = Draw.SI(116), Height = Draw.SI(32) };
+                FluentButton btnCancel = new FluentButton { Text = "Cancel", Kind = ButtonKind.Standard, DialogResult = DialogResult.Cancel, Left = Draw.SI(412), Top = Draw.SI(218), Width = Draw.SI(92), Height = Draw.SI(32) };
+
+                dlg.Controls.AddRange(new Control[] { lHttp, tbHttp, lSsh, tbSsh, lTok, tbTok, chkSimFix, btnOk, btnCancel });
+                dlg.AcceptButton = btnOk;
+                dlg.CancelButton = btnCancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string[] httpNodes = tbHttp.Text.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                string[] sshNodes = tbSsh.Text.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                if (httpNodes.Length == 0 && sshNodes.Length == 0) return;
+
+                SetDiagBusy(true, T("diagFleetRunning", "Orchestrating parallel diagnostics across remote fleet nodes..."));
+                _diagCts = new CancellationTokenSource();
+                try
+                {
+                    string action = chkSimFix.Checked ? "autofix" : "scan";
+                    _diagLastFleetReport = await FleetOrchestrator.ScanFleetAsync(httpNodes, sshNodes, action, tbTok.Text.Trim(), true, true, _diagCts.Token);
+                    SetDiagViewMode(DiagViewMode.Fleet);
+                    _diagStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                        "Fleet scan completed in {0} ms — {1}/{2} node(s) online, avg score {3}/100.",
+                        _diagLastFleetReport.DurationMs, _diagLastFleetReport.ReachableCount, _diagLastFleetReport.NodeCount, _diagLastFleetReport.AvgHealthScore);
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError("MainForm.RunFleetOrchestrationDialogAsync", ex.Message, ex.StackTrace);
+                    _diagStatus.Text = "Fleet error: " + ex.Message;
+                }
+                finally
+                {
+                    if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                    SetDiagBusy(false);
+                }
+            }
         }
 
         void RefreshDiagnosticsTelemetryList()
@@ -711,7 +866,7 @@ namespace Optimizer {
             y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
 
             int bh = Draw.SI(34), bgap = Draw.SI(8);
-            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn };
+            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn };
             int bx = pad;
             foreach (FluentButton b in buttons)
             {
@@ -740,7 +895,7 @@ namespace Optimizer {
             y += Draw.SI(28);
 
             // Filter links row
-            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterRuntime };
+            LinkLabel[] filters = { _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterFleet, _diagFilterRuntime };
             int fx = pad;
             int linkH = Draw.SI(22);
             foreach (LinkLabel l in filters)
@@ -756,7 +911,7 @@ namespace Optimizer {
             }
             y += linkH + Draw.SI(8);
 
-            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry)
+            if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Fleet)
             {
                 int clearW = _diagClearRuntimeBtn.Visible ? ButtonWidth(_diagClearRuntimeBtn, Draw.SI(110)) : 0;
                 int clearH = Draw.SI(30);

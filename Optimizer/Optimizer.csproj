@@ -260,6 +260,8 @@
     <Compile Include="Diagnostics\RollbackManager.cs" />
     <Compile Include="Diagnostics\SelfHealingEngine.cs" />
     <Compile Include="Diagnostics\FaultDetectionEngine.cs" />
+    <Compile Include="Diagnostics\FleetOrchestrator.cs" />
+    <Compile Include="Diagnostics\EmbeddedDashboardServer.cs" />
     <Compile Include="Platform\PlatformTypes.cs" />
     <Compile Include="Platform\WindowsPlatformAdapter.cs" />
     <Compile Include="Platform\PosixPlatformAdapter.cs" />
@@ -337,6 +339,10 @@
     <EmbeddedResource Include="..\feed.json">
       <Link>Feed\feed.json</Link>
       <LogicalName>Optimizer.Feed.feed.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\feed-universal.json">
+      <Link>Feed\feed-universal.json</Link>
+      <LogicalName>Optimizer.Feed.feed-universal.json</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="Controls\ToggleCard.resx">
       <DependentUpon>ToggleCard.cs</DependentUpon>
