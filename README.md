@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hellzerg/optimizer/releases/download/17.2/Optimizer-17.2.exe">
+  <a href="https://github.com/hellzerg/optimizer/releases/download/18.0/Optimizer-18.0.exe">
     <img src="https://github.com/hellzerg/optimizer/blob/master/download-button.png?raw=true">
   </a>
 </p>
@@ -19,10 +19,11 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 </center>
 
 - Full multilingual support (24 languages available)
-- **Failure Detection & Automatic Bug-Fixing Engine (Auto-Repair)** with 26 parallel capability-gated diagnostic probes (Universal, POSIX & Windows), `--fast` scan, `--dry-run` simulation, and per-probe telemetry
-- **Zero-Dependency ISO C99 Universal Core (`universal/`)** running natively across Windows, Linux, macOS, BSD, Solaris, AIX, Haiku, QNX, Android, and bare ISO C99 targets (DOS, OS/2, AmigaOS, WASI) with CLI, ANSI TUI, and Embedded Web Dashboard
+- **Definitive Closed-Loop Failure Detection & Auto-Repair Engine** with **42 parallel capability-gated probes** (missing OS files/DLLs, registry/shell/audio/BSOD/NTFS dirty bit symptoms, software/package lock conflicts, Universal/POSIX/Windows), 3-phase dependency-ordered atomic repair + post-repair verification re-scan, `--fast`, `--dry-run`, and Prometheus (`.prom`) export
+- **Universal OS Essentials Advisor & Apps Auto-Detect** — inspects ANY operating system (Windows, Linux, macOS, BSD, Solaris, AIX, Haiku, Android, DOS, OS/2, AmigaOS, WASI, POSIX) and automatically detects, selects, and installs missing runtimes & essential apps needed for full performance
+- **Zero-Dependency ISO C99 Universal Core (`universal/`)** with CLI, ANSI TUI, **Multi-Node Remote Fleet Orchestrator (HTTP/HTTPS + SSH)**, Continuous Self-Healing Watchdog (`watch`), and **Hardened Embedded Web Dashboard & REST API** (192-bit CSPRNG Bearer auth, rate limiting, CSP/CSRF, `/api/metrics`, `/api/essentials`, `/api/fleet/scan`, `/api/repair/definitive`) — also embedded natively inside `Optimizer.exe`
 - **Real-time Runtime Self-Healing & Background Health Watchdog** with automatic recovery of corrupted configs, missing scripts, and resource pressure
-- **Multi-OS Atomic Rollback Checkpoints** (`File`, `RegistryValue`, `ServiceState`, `Sysctl`, `Command`) plus Markdown & JSON diagnostic report export
+- **Multi-OS Atomic Rollback Checkpoints** (`File`, `RegistryValue`, `ServiceState`, `Sysctl`, `Command`) plus Markdown, JSON & Prometheus diagnostic report export
 - Enhance system and network performance
 - Disable unnecessary Windows services
 - Turn off Windows telemetry, Cortana, and more

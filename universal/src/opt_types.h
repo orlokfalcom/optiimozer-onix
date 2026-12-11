@@ -17,7 +17,7 @@
 #include <string.h>
 #include <time.h>
 
-#define OPT_VERSION "17.3-universal"
+#define OPT_VERSION "18.0-universal"
 
 /* Three clean compilation tiers */
 #if defined(OPT_BARE_C99)

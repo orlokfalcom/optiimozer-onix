@@ -33,7 +33,9 @@ A native, single-binary core with **zero external runtime dependencies** (no .NE
 - **Platform Abstraction Layer (`Optimizer/Platform/`)**: `PlatformTypes`, `PlatformManager`, `IPlatformAdapter`, `WindowsPlatformAdapter`, `PosixPlatformAdapter`.
 - **Parallel Cross-OS Diagnostic Engine (`Optimizer/Diagnostics/`)**:
   - Bounded concurrent execution (`SemaphoreSlim` worker pool, heavy probes scheduled first), per-probe `ProbeExecutionSummary` telemetry, finding deduplication, `--fast`, `--parallel=N`, and `--dry-run` simulation (available both in CLI and the Fluent **Auto-Repair** desktop tab!).
-  - **29 capability-gated probes** covering Universal (including Clock Sanity, Proxy Env, Loopback, Hosts Lock), POSIX/Linux/macOS/BSD, and Windows (including SCHANNEL TLS 1.2 Hardening) targets.
+  - **42 capability-gated probes** covering missing OS binaries/DLLs, registry/shell/audio/NTFS/BSOD symptoms, software & package-lock conflicts, Universal, POSIX/Linux/macOS/BSD, and Windows targets, plus **3-phase Closed-Loop Definitive Repair (`--definitive-repair`)**.
+  - **Universal OS Essentials Advisor & Apps Auto-Detect** (`OsEssentialsAdvisor`, Apps tab **Auto-Detect Needed** button, `--essentials`, `--autodetect-apps`, `/api/essentials`, `/api/apps/autodetect`).
+  - **Embedded Hardened Web Dashboard & Multi-Node Fleet Orchestrator** (`EmbeddedDashboardServer`, `FleetOrchestrator`, `--serve`, `--fleet`) with 192-bit CSPRNG token auth, rate limiting, CSP/CSRF, and Prometheus `/api/metrics`.
   - Delta report comparison (`DiagnosticReportDiff`), Prometheus metrics exporter (`FormatPrometheusMetrics` / `.prom`), and continuous CLI watchdog (`--watch --interval=30 --cycles=N --threshold=85 --autofix`).
   - Multi-OS atomic `RollbackManager` supporting `File`, `RegistryValue`, `ServiceState`, `Sysctl`, and `Command` checkpoints.
   - Platform-safe `SelfHealingEngine` with background watchdog and automatic recovery of corrupted settings/assets.
