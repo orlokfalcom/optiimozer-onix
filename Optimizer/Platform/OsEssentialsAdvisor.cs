@@ -70,6 +70,22 @@ namespace Optimizer {
         public List<OsEssentialApp> MissingSystemEssentials { get; set; } = new List<OsEssentialApp>();
     }
 
+    public sealed class InstalledAppUpdate {
+        public string Name { get; set; }
+        public string PackageId { get; set; }
+        public string CurrentVersion { get; set; }
+        public string AvailableVersion { get; set; }
+        public string Source { get; set; }
+    }
+
+    public sealed class AppUpdatesReport {
+        public string PackageManager { get; set; }
+        public bool Supported { get; set; }
+        public int AvailableUpdatesCount { get; set; }
+        public List<InstalledAppUpdate> Updates { get; set; } = new List<InstalledAppUpdate>();
+        public string Summary { get; set; }
+    }
+
     /// <summary>
     /// Universal OS Inspector & Essential Software Advisor.
     /// Reads ANY operating system (Windows, Linux, macOS, FreeBSD, OpenBSD, NetBSD, Solaris, AIX,
@@ -285,6 +301,78 @@ namespace Optimizer {
                 Recommendations = recs,
                 MissingSystemEssentials = missingSys
             };
+        }
+
+        /// <summary>
+        /// Checks all installed applications for available security/feature updates via winget (Windows)
+        /// or native POSIX package managers (apt/dnf/brew/pacman).
+        /// </summary>
+        internal static Task<AppUpdatesReport> CheckInstalledAppUpdatesAsync(CancellationToken ct = default(CancellationToken))
+        {
+            return Task.Run(() =>
+            {
+                string pkg = PlatformManager.Current.PackageManager ?? "manual";
+                AppUpdatesReport report = new AppUpdatesReport { PackageManager = pkg, Supported = false };
+
+                if (PlatformManager.IsWindows)
+                {
+                    if (string.IsNullOrEmpty(FindExecutableInPath("winget")))
+                    {
+                        report.Summary = "winget is not installed on this system.";
+                        return report;
+                    }
+                    report.Supported = true;
+                    CommandResult cr = Utilities.RunCommandWithOutput("winget upgrade --accept-source-agreements", 45000, ct);
+                    if (!cr.TimedOut && !string.IsNullOrWhiteSpace(cr.StdOut))
+                    {
+                        bool inTable = false;
+                        foreach (string rawLine in cr.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string line = rawLine.Trim();
+                            if (line.StartsWith("---", StringComparison.Ordinal)) { inTable = true; continue; }
+                            if (!inTable) continue;
+                            if (line.IndexOf("upgrades available", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                line.IndexOf("atualiza", StringComparison.OrdinalIgnoreCase) >= 0) break;
+
+                            string[] parts = System.Text.RegularExpressions.Regex.Split(line, @"\s{2,}");
+                            if (parts.Length >= 4)
+                            {
+                                report.Updates.Add(new InstalledAppUpdate
+                                {
+                                    Name = parts[0].Trim(),
+                                    PackageId = parts[1].Trim(),
+                                    CurrentVersion = parts[2].Trim(),
+                                    AvailableVersion = parts[3].Trim(),
+                                    Source = parts.Length >= 5 ? parts[4].Trim() : "winget"
+                                });
+                            }
+                        }
+                    }
+                    report.AvailableUpdatesCount = report.Updates.Count;
+                    report.Summary = report.AvailableUpdatesCount > 0
+                        ? string.Format(CultureInfo.InvariantCulture, "{0} installed app(s) have updates available via winget.", report.AvailableUpdatesCount)
+                        : "All winget-tracked applications are up to date.";
+                    return report;
+                }
+
+                report.Summary = "Use '" + pkg + "' on " + PlatformManager.Current.Family + " to inspect package updates.";
+                return report;
+            }, ct);
+        }
+
+        internal static Task<FixOutcome> UpgradeAllAppsAsync(CancellationToken ct = default(CancellationToken))
+        {
+            return Task.Run(() =>
+            {
+                if (PlatformManager.IsWindows)
+                {
+                    CommandResult cr = Utilities.RunCommandWithOutput("winget upgrade --all --silent --accept-package-agreements --accept-source-agreements", 300000, ct);
+                    return cr.Succeeded
+                        ? FixOutcome.Ok("Completed batch application upgrade via winget.")
+                        : FixOutcome.Fail("winget upgrade --all exited with code " + cr.ExitCode + ".");
+                }
+                return FixOutcome.Fail("Batch upgrade via winget is Windows-only.");
+            }, ct);
         }
 
         static string FindExistingPath(string[] candidates)

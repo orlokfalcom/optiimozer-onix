@@ -1011,6 +1011,76 @@ static void probe_win_shell_uac(const OptPlatformInfo *info, OptFinding *out, in
 }
 #endif
 
+static void probe_smart_health(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    char cmd_out[512];
+    int rc = -1;
+    (void)info;
+#if OPT_TIER_WIN32
+    if (opt_run_command("wmic diskdrive get status 2>&1", cmd_out, sizeof(cmd_out), &rc) && rc == 0) {
+        if (opt_str_istr(cmd_out, "Pred Fail") || opt_str_istr(cmd_out, "Degraded") || opt_str_istr(cmd_out, "Error")) {
+            add_finding(out, cnt, max_out, "HW_DISK_SMART_FAILURE", "SystemIntegrity", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+                "Disk drive SMART predictive failure warning detected",
+                "Storage hardware reported Pred Fail / Degraded status via WMI.",
+                cmd_out,
+                "Back up all critical files immediately and replace the failing drive.");
+        }
+    }
+#elif OPT_TIER_POSIX
+    if (opt_run_command("smartctl -H /dev/sda 2>/dev/null", cmd_out, sizeof(cmd_out), &rc)) {
+        if (opt_str_istr(cmd_out, "FAILED")) {
+            add_finding(out, cnt, max_out, "HW_DISK_SMART_FAILURE", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_MANUAL,
+                "SMART health test FAILED on /dev/sda",
+                "Storage drive reported imminent hardware failure via smartctl.",
+                cmd_out,
+                "Back up all critical data immediately and replace the affected disk.");
+        }
+    }
+#endif
+}
+
+static void probe_sec_hardening(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    (void)info;
+#if OPT_TIER_WIN32
+    {
+        HKEY hk = NULL;
+        DWORD dw = 0, sz = sizeof(dw);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "SMB1", NULL, NULL, (LPBYTE)&dw, &sz) == ERROR_SUCCESS && dw == 1) {
+                add_finding(out, cnt, max_out, "SEC_SMBV1_ENABLED", "SecurityAndPolicies", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                    "Legacy insecure SMBv1 protocol is enabled",
+                    "SMBv1 is vulnerable to remote worm/ransomware exploits.",
+                    "HKLM\\...\\LanmanServer\\Parameters\\SMB1 = 1",
+                    "Disable SMBv1 (SMB1 = 0).");
+            }
+            RegCloseKey(hk);
+        }
+    }
+#elif OPT_TIER_POSIX
+    {
+        FILE *fp = fopen("/etc/ssh/sshd_config", "rb");
+        if (fp) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') p++;
+                if (*p == '#' || *p == '\0') continue;
+                if (opt_str_istr(p, "PermitRootLogin") && opt_str_istr(p, "yes")) {
+                    add_finding(out, cnt, max_out, "SEC_SSH_ROOT_LOGIN", "PosixSystem", OPT_SEV_WARNING, OPT_SAFE_MANUAL,
+                        "SSH server allows direct root login (PermitRootLogin yes)",
+                        "Allowing direct root password login increases brute-force compromise risk.",
+                        line,
+                        "Set 'PermitRootLogin prohibit-password' or 'no' in /etc/ssh/sshd_config.");
+                    break;
+                }
+            }
+            fclose(fp);
+        }
+    }
+#endif
+}
+
 /* Heavy probes placed first to maximize I/O overlap in parallel batches */
 static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
@@ -1019,9 +1089,11 @@ static const OptProbeDef g_probes[] = {
 #if OPT_TIER_POSIX
     { "POSIX_PKG", "POSIX Package Manager Health", OPT_CAP_PACKAGES, 1, probe_posix_pkg },
 #endif
+    { "UNI_SMART", "SSD/HDD SMART Predictive Failure", OPT_CAP_EXEC, 1, probe_smart_health },
     { "UNI_DNS", "DNS Resolution & Latency", OPT_CAP_DNS, 1, probe_dns_latency },
     { "UNI_STORAGE", "Disk Space & RAM Pressure", OPT_CAP_FILESYSTEM, 1, probe_storage_ram },
     { "UNI_MISSING_SYS", "Missing & Corrupted Critical System Files", OPT_CAP_FILESYSTEM, 0, probe_missing_sysfiles },
+    { "UNI_SEC_HARDEN", "Security Hardening (SMBv1 / SSH Root)", OPT_CAP_NONE, 0, probe_sec_hardening },
     { "UNI_HOSTS", "Hosts File Token Integrity", OPT_CAP_HOSTS, 0, probe_hosts },
     { "UNI_HOSTS_LOCK", "Hosts File Read-Only Write Lock", OPT_CAP_HOSTS, 0, probe_hosts_lock },
     { "UNI_LOOPBACK", "Localhost Loopback Integrity", OPT_CAP_DNS, 0, probe_loopback_integrity },
@@ -1481,6 +1553,21 @@ static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
             return 1;
         }
         opt_str_copy(f->fix_result, sizeof(f->fix_result), "winget VCRedist install failed.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "SEC_SMBV1_ENABLED") == 0) {
+        HKEY hk = NULL;
+        DWORD zero = 0;
+        if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS) {
+            LSTATUS st = RegSetValueExA(hk, "SMB1", 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+            RegCloseKey(hk);
+            if (st == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Disabled legacy SMBv1 protocol.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to disable SMBv1 (admin required).");
         return 0;
     }
 #endif

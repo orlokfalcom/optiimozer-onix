@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hellzerg/optimizer/releases/download/18.0/Optimizer-18.0.exe">
+  <a href="https://github.com/hellzerg/optimizer/releases/download/19.0/Optimizer-19.0.exe">
     <img src="https://github.com/hellzerg/optimizer/blob/master/download-button.png?raw=true">
   </a>
 </p>
@@ -19,9 +19,10 @@ Welcome to Optimizer, an advanced configuration utility designed to enhance your
 </center>
 
 - Full multilingual support (24 languages available)
-- **Definitive Closed-Loop Failure Detection & Auto-Repair Engine** with **42 parallel capability-gated probes** (missing OS files/DLLs, registry/shell/audio/BSOD/NTFS dirty bit symptoms, software/package lock conflicts, Universal/POSIX/Windows), 3-phase dependency-ordered atomic repair + post-repair verification re-scan, `--fast`, `--dry-run`, and Prometheus (`.prom`) export
-- **Universal OS Essentials Advisor & Apps Auto-Detect** — inspects ANY operating system (Windows, Linux, macOS, BSD, Solaris, AIX, Haiku, Android, DOS, OS/2, AmigaOS, WASI, POSIX) and automatically detects, selects, and installs missing runtimes & essential apps needed for full performance
-- **Zero-Dependency ISO C99 Universal Core (`universal/`)** with CLI, ANSI TUI, **Multi-Node Remote Fleet Orchestrator (HTTP/HTTPS + SSH)**, Continuous Self-Healing Watchdog (`watch`), and **Hardened Embedded Web Dashboard & REST API** (192-bit CSPRNG Bearer auth, rate limiting, CSP/CSRF, `/api/metrics`, `/api/essentials`, `/api/fleet/scan`, `/api/repair/definitive`) — also embedded natively inside `Optimizer.exe`
+- **Definitive Closed-Loop Failure Detection & Auto-Repair Engine** with **48 parallel capability-gated probes** (missing OS files/DLLs, PnP hardware drivers, SSD/HDD SMART failure prediction, BSOD BugCheck parser, SMBv1/RDP-NLA/Defender/PowerShell security hardening, registry/shell/audio/NTFS dirty bit symptoms, software & package lock conflicts), automatic **Windows VSS System Restore Points**, 3-phase dependency-ordered atomic repair + verification re-scan, `--fast`, `--dry-run`, and Prometheus (`.prom`) export
+- **Universal OS Essentials Advisor, Apps Auto-Detect & Batch App Updater** — inspects ANY operating system (Windows, Linux, macOS, BSD, Solaris, AIX, Haiku, Android, DOS, OS/2, AmigaOS, WASI, POSIX), auto-detects & selects every missing runtime/app needed for full performance, checks all installed app updates via `winget upgrade`, and supports SHA-256 / Authenticode verification
+- **1-Click Reversible Optimization Profiles, Real-Time DNS Benchmark + DoH, Deep Cleaner 2.0 & Maintenance Scheduler** — Gaming/Work/Battery/Privacy/Server profiles with atomic rollback, parallel Cloudflare/Google/Quad9/AdGuard/OpenDNS latency benchmark with Windows 11 DoH, GPU shader & dev cache cleanup preview, extended Scheduled Tasks/Shell Extensions audit, and automated weekly maintenance scheduling
+- **Zero-Dependency ISO C99 Universal Core (`universal/`) & Embedded Web Dashboard 2.0** — CLI, ANSI TUI, **Multi-Node Fleet Orchestrator (HTTP/HTTPS + SSH + LAN Auto-Discovery)**, Continuous Watchdog (`watch`), optional TLS (`SslStream`), live SVG Health Score Trend Chart, 192-bit CSPRNG auth, rate limiting, CSP/CSRF, and built-in automated test suites (`--selftest` + 88 C99 unit tests)
 - **Real-time Runtime Self-Healing & Background Health Watchdog** with automatic recovery of corrupted configs, missing scripts, and resource pressure
 - **Multi-OS Atomic Rollback Checkpoints** (`File`, `RegistryValue`, `ServiceState`, `Sysctl`, `Command`) plus Markdown, JSON & Prometheus diagnostic report export
 - Enhance system and network performance

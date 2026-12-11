@@ -442,5 +442,110 @@ namespace Optimizer {
                 PreviewSizeToBeFreed += CalculateSize(chromePasswordsDir);
             }
         }
+
+        public sealed class DeepCleanupCategory {
+            public string Id { get; set; }
+            public string Name { get; set; }
+            public long Bytes { get; set; }
+            public double Megabytes { get { return Math.Round(Bytes / (1024.0 * 1024.0), 1); } }
+            public List<string> Paths { get; set; } = new List<string>();
+        }
+
+        public sealed class DeepCleanupSummary {
+            public long TotalBytes { get; set; }
+            public double TotalMegabytes { get { return Math.Round(TotalBytes / (1024.0 * 1024.0), 1); } }
+            public List<DeepCleanupCategory> Categories { get; set; } = new List<DeepCleanupCategory>();
+        }
+
+        /// <summary>
+        /// Cleaner 2.0: Safe preview of reclaimable space across DirectX/GPU shader caches,
+        /// developer package caches (npm/pip/NuGet/winget), modern browsers, and temp directories.
+        /// </summary>
+        internal static DeepCleanupSummary PreviewDeepCleanup()
+        {
+            DeepCleanupSummary summary = new DeepCleanupSummary();
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) ?? string.Empty;
+
+            var specs = new[]
+            {
+                Tuple.Create("GPU_SHADERS", "DirectX, NVIDIA & AMD Shader Caches", new[] {
+                    Path.Combine(ProfileAppDataLocal, "D3DSCache"),
+                    Path.Combine(ProfileAppDataLocal, "NVIDIA", "DXCache"),
+                    Path.Combine(ProfileAppDataLocal, "NVIDIA", "GLCache"),
+                    Path.Combine(ProfileAppDataLocal, "AMD", "DxCache")
+                }),
+                Tuple.Create("DEV_CACHES", "Developer Package Caches (npm, pip, NuGet, winget)", new[] {
+                    Path.Combine(ProfileAppDataLocal, "npm-cache"),
+                    Path.Combine(ProfileAppDataRoaming, "npm-cache"),
+                    Path.Combine(ProfileAppDataLocal, "pip", "Cache"),
+                    Path.Combine(userProfile, ".nuget", "packages"),
+                    Path.Combine(ProfileAppDataLocal, "Temp", "WinGet")
+                }),
+                Tuple.Create("BROWSERS_EXTRA", "Modern Browser Caches (Edge, Brave, Vivaldi, Opera)", new[] {
+                    Path.Combine(ProfileAppDataLocal, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Cache"),
+                    Path.Combine(ProfileAppDataLocal, "Vivaldi", "User Data", "Default", "Cache"),
+                    Path.Combine(ProfileAppDataLocal, "Opera Software", "Opera Stable", "Cache"),
+                    Path.Combine(ProfileAppDataLocal, "Microsoft", "Edge", "User Data", "Default", "Cache")
+                }),
+                Tuple.Create("SYS_TEMP_WER", "System Temp, User Temp & Windows Error Reports", new[] {
+                    TempFolder,
+                    SystemTempFolder,
+                    Path.Combine(ProfileAppDataLocal, "Microsoft", "Windows", "WER", "ReportArchive"),
+                    Path.Combine(ProgramData, "Microsoft", "Windows", "WER", "ReportArchive")
+                })
+            };
+
+            foreach (var sp in specs)
+            {
+                DeepCleanupCategory cat = new DeepCleanupCategory { Id = sp.Item1, Name = sp.Item2 };
+                foreach (string p in sp.Item3)
+                {
+                    if (!string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+                    {
+                        long sz = (long)CalculateSize(p).Bytes;
+                        cat.Bytes += sz;
+                        cat.Paths.Add(p);
+                    }
+                }
+                summary.TotalBytes += cat.Bytes;
+                summary.Categories.Add(cat);
+            }
+
+            return summary;
+        }
+
+        internal static long ExecuteSafeDeepCleanup(bool includeWinSxS = false)
+        {
+            DeepCleanupSummary preview = PreviewDeepCleanup();
+            long freed = 0;
+            foreach (DeepCleanupCategory cat in preview.Categories)
+            {
+                if (cat.Id == "DEV_CACHES") continue; // Skip .nuget global packages unless explicitly cleaned; clean only temp/shaders/browsers
+                foreach (string dir in cat.Paths)
+                {
+                    long before = (long)CalculateSize(dir).Bytes;
+                    try
+                    {
+                        foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly))
+                        {
+                            try { File.Delete(file); } catch { }
+                        }
+                        foreach (string sub in Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly))
+                        {
+                            try { Directory.Delete(sub, true); } catch { }
+                        }
+                    }
+                    catch { }
+                    long after = (long)CalculateSize(dir).Bytes;
+                    if (before > after) freed += (before - after);
+                }
+            }
+
+            if (includeWinSxS && PlatformManager.IsWindows && Utilities.IsAdmin())
+            {
+                Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /StartComponentCleanup", 300000);
+            }
+            return freed;
+        }
     }
 }

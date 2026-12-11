@@ -1,4 +1,4 @@
-﻿{
+{
 	"subSystem": "Rendszer",
 	"subPrivacy": "Adatvédelem",
 	"subGaming": "Játék",
@@ -218,10 +218,10 @@
 	"WAB": "Windows-alkalmazások hozzáadása",
 	"SSB": "Rendszerparancsikonok hozzáadása",
 	"DSB": "Asztali parancsikonok hozzáadása",
-	"AddOwnerB": "'Tulajdonjog átvétele' hozzáadása",
-	"RemoveOwnerB": "'Tulajdonjog átvétele' törlése",
-	"AddCMDB": "'Megnyitás CMD-vel' hozzáadása",
-	"DeleteCMDB": "'Megnyitás CMD-vel' törlése",
+	"AddOwnerB": "\u0027Tulajdonjog átvétele\u0027 hozzáadása",
+	"RemoveOwnerB": "\u0027Tulajdonjog átvétele\u0027 törlése",
+	"AddCMDB": "\u0027Megnyitás CMD-vel\u0027 hozzáadása",
+	"DeleteCMDB": "\u0027Megnyitás CMD-vel\u0027 törlése",
 	"readyMenusL": "Hasznos, előre elkészített menük hozzáadása",
 	"refreshCCB": "Frissítés",
 	"removeCCB": "Törlés",
@@ -317,92 +317,45 @@
 	"virtualAdapters": "Virtuális adapterek",
 	"keyboards": "Billentyűzetek",
 	"pointings": "Mutatóeszközök",
-	"performanceTip": "Belső Windows-beállítások gyűjteménye a teljesítmény optimalizálása érdekében.
-	Teljesen kockázatmentes az alkalmazása.
-
-	- Csökkenti a várakozási időt a nem reagáló folyamatok leállítása előtt.
-	- Csökkenti a menü megjelenítésének késleltetési idejét.
-	- Letiltja az alacsony lemezterület ellenőrzéséről szóló értesítést
-	- Letiltja a shake-to-minimize funkciót
-	- Mindig megmutatja a fájlkiterjesztéseket
-	- Megjeleníti a rejtett fájlokat",
-	"networkTip": "A Windows olyan hálózati szabályozási mechanizmust valósít meg, amely korlátozza
-	hálózati forgalom multimédiás alkalmazások futtatásakor. Ez is csökkentheti a hálózatot
-	teljesítmény online játékok közben.",
-	"smartScreenTip": "A SmartScreen automatikusan átvizsgálja a fájlokat, letöltéseket és webhelyeket, blokkolva
-	már ismert veszélyes tartalomat, és figyelmeztet, mielőtt futtatná őket.",
-	"systemRestoreTip": "A rendszer-visszaállítás egy olyan szolgáltatás, amely lehetővé teszi a Windows állapotának visszaállítását
-	egy előzőhöz, hogy helyreálljon a meghibásodások vagy egyéb problémák után.",
+	"performanceTip": "Belső Windows-beállítások gyűjteménye a teljesítmény optimalizálása érdekében.\r\n\tTeljesen kockázatmentes az alkalmazása.\r\n\r\n\t- Csökkenti a várakozási időt a nem reagáló folyamatok leállítása előtt.\r\n\t- Csökkenti a menü megjelenítésének késleltetési idejét.\r\n\t- Letiltja az alacsony lemezterület ellenőrzéséről szóló értesítést\r\n\t- Letiltja a shake-to-minimize funkciót\r\n\t- Mindig megmutatja a fájlkiterjesztéseket\r\n\t- Megjeleníti a rejtett fájlokat",
+	"networkTip": "A Windows olyan hálózati szabályozási mechanizmust valósít meg, amely korlátozza\r\n\thálózati forgalom multimédiás alkalmazások futtatásakor. Ez is csökkentheti a hálózatot\r\n\tteljesítmény online játékok közben.",
+	"smartScreenTip": "A SmartScreen automatikusan átvizsgálja a fájlokat, letöltéseket és webhelyeket, blokkolva\r\n\tmár ismert veszélyes tartalomat, és figyelmeztet, mielőtt futtatná őket.",
+	"systemRestoreTip": "A rendszer-visszaállítás egy olyan szolgáltatás, amely lehetővé teszi a Windows állapotának visszaállítását\r\n\tegy előzőhöz, hogy helyreálljon a meghibásodások vagy egyéb problémák után.",
 	"reportingTip": "A hibajelentés összegyűjti az alkalmazások összeomlását és a hibákat, és elküldi a Microsoftnak.",
 	"defenderTelemetryTip": "Letiltja a MAPS-jelentéseket, a fájlminták beküldését és a kártevő-eltávolító eszköz fertőzési jelentéseit, valamint az első észleléskori blokkolást és a potenciálisan kéretlen alkalmazások elleni védelmet. Ezzel egyes felhőalapú védelmi funkciók csökkennek.",
-	"telemetryTasksTip": "A telemetriai szolgáltatások időszakonként használati és teljesítményadatokat küldenek a Microsoftnak,
-	a jövőbeni fejlesztés érdekében.",
-	"officeTelemetryTip": "Az irodai telemetria rendszeresen küld használati és
-	teljesítményadatokat a Microsoftnak a jövőbeni fejlesztés érdekében.",
+	"telemetryTasksTip": "A telemetriai szolgáltatások időszakonként használati és teljesítményadatokat küldenek a Microsoftnak,\r\n\ta jövőbeni fejlesztés érdekében.",
+	"officeTelemetryTip": "Az irodai telemetria rendszeresen küld használati és\r\n\tteljesítményadatokat a Microsoftnak a jövőbeni fejlesztés érdekében.",
 	"ffTelemetryTip": "Letiltja a Mozilla Firefox telemetriai és adatjelentési szolgáltatásokat.",
 	"vsTip": "Letiltja a Visual Studio telemetriai és visszajelzési szolgáltatásait, beleértve az SQM klienst.",
 	"chromeTelemetryTip": "Letiltja a Google Chrome telemetriai és szoftveres jelentési eszközét (közismerten magas CPU-használatot okoz).",
 	"printTip": "A nyomtatási szolgáltatás felelős a nyomtatók észleléséért, telepítéséért és használatáért.",
 	"faxTip": "A faxszolgáltatás a faxok küldéséért és fogadásáért felelős.",
 	"mediaSharingTip": "A Media Player Sharing otthoni médiamegosztást biztosít a Windows Media Player számára.",
-	"stickyTip": "A ragadós kulcsok egy kisegítő szolgáltatás, amely segít a Windows-felhasználóknak
-	testi fogyatékosságok, amelyek csökkentik a kapcsolódó mozgásfajtát
-	ismétlődő megerőltetési sérülés.",
-	"homegroupTip": "A HomeGroup egy olyan szolgáltatás, amely lehetővé teszi a fájlok megosztását
-	otthoni hálózaton a Windows Intéző segítségével.",
-	"superfetchTip": "A Superfetch előtölti a gyakran használt alkalmazásokat a RAM-ba, ami magas lemezhasználatot okoz,
-	különösen a merevlemezeken.",
+	"stickyTip": "A ragadós kulcsok egy kisegítő szolgáltatás, amely segít a Windows-felhasználóknak\r\n\ttesti fogyatékosságok, amelyek csökkentik a kapcsolódó mozgásfajtát\r\n\tismétlődő megerőltetési sérülés.",
+	"homegroupTip": "A HomeGroup egy olyan szolgáltatás, amely lehetővé teszi a fájlok megosztását\r\n\totthoni hálózaton a Windows Intéző segítségével.",
+	"superfetchTip": "A Superfetch előtölti a gyakran használt alkalmazásokat a RAM-ba, ami magas lemezhasználatot okoz,\r\n\tkülönösen a merevlemezeken.",
 	"compatTip": "A kompatibilitási asszisztens szolgáltatás felismeri a régebbi programok ismert kompatibilitási problémáit.",
 	"disableOneDriveTip": "Letiltja a OneDrive felhőalapú tárolás integrációját.",
 	"oldMixerTip": "Visszaállítja a klasszikus hangerőkeverő vezérlőpultját.",
-	"oldExplorerTip": "- Letiltja a gyorselérési előzményeket
-	- A File Explorer alapértelmezett nézetét erre a számítógépre állítja
-	- Letiltja a legutóbbi fájlokat
-	- Eltávolítja a keresést, a feladatot és az időjárást a tálcáról
-	- Letiltja a Fájlelőzményeket",
+	"oldExplorerTip": "- Letiltja a gyorselérési előzményeket\r\n\t- A File Explorer alapértelmezett nézetét erre a számítógépre állítja\r\n\t- Letiltja a legutóbbi fájlokat\r\n\t- Eltávolítja a keresést, a feladatot és az időjárást a tálcáról\r\n\t- Letiltja a Fájlelőzményeket",
 	"adsTip": "Megakadályozza a hirdetések megjelenését a Start menüben.",
 	"uODTip": "Teljesen eltávolítja a OneDrive felhőalapú tárolási integrációt.",
 	"peopleTip": "A Saját emberek egy új funkció, amely a legutóbbi névjegyeket mutatja a tálcán.",
 	"longPathsTip": "Eltávolítja a maximális elérési úthosszra vonatkozó 256 karakteres korlátozást.",
 	"inkTip": "A Windows Ink támogatja a digitális tollakat a képernyőre való rajzoláshoz.",
-	"spellTip": "Csak az érintőbillentyűzet funkciói, például:
-
-	- Automatikus javítás
-	- Szöveges javaslatok
-	- Helyesírás-ellenőrzés",
+	"spellTip": "Csak az érintőbillentyűzet funkciói, például:\r\n\r\n\t- Automatikus javítás\r\n\t- Szöveges javaslatok\r\n\t- Helyesírás-ellenőrzés",
 	"xboxTip": "Az Xbox Live szolgáltatások streamelést, rögzítést és közösségi funkciókat kínálnak Xbox játékokhoz.",
-	"actionTip": "Az értesítési központ az értesítések és a gyorsművelet-csempék központi helye,
-	mint a Wi-Fi, Bluetooth stb.",
-	"autoUpdatesTip": "Letiltja a Windows frissítések automatikus letöltését és telepítését.
-	Ehelyett értesítés jelenik meg, ha új frissítések állnak rendelkezésre.
-	Ezenkívül letiltja a kézbesítés-optimalizálási szolgáltatást.",
-	"driversTip": "Hasznos, ha a Windows Update folyamatosan lecseréli a
-	megfelően működő drivert egy hibással.",
-	"telemetryServicesTip": "A telemetriai szolgáltatások nyomon követik és naplózzák a használati adatokat, visszajelzést küldenek
-	elemzés céljából a Microsoftnak.",
-	"privacyTip": "Extra adatvédelmi beállítások, amelyek letiltják a következőket:
-
-	- Biometrikus adatok
-	- Geolokáció
-	- Alkalmazások megosztása az eszközök között
-	- Szövegnaplózás
-	- Diagnosztika",
-	"ccTip": "A Cloud Clipboard megosztja a vágólap adatait az eszközökön.
-	Lehetővé teszi a másolást az egyik eszközre, és a beillesztést egy másikra.
-	Microsoft-fiókkal való bejelentkezés szükséges.",
-	"cortanaTip": "A Cortana egy virtuális AI-alapú asszisztens.
-
-	- Letiltja a Cortanát.
-	- Letiltja a webes keresést a Start menüben
-	- Megakadályozza a keresési előzmények megőrzését",
-	"sensorTip": "Az érzékelők működését kezelő szolgáltatások,
-	mint az automatikus forgatás, automatikus fényerő stb.
-	Csak táblagépeken vagy érintőképernyős eszközökön használható.",
+	"actionTip": "Az értesítési központ az értesítések és a gyorsművelet-csempék központi helye,\r\n\tmint a Wi-Fi, Bluetooth stb.",
+	"autoUpdatesTip": "Letiltja a Windows frissítések automatikus letöltését és telepítését.\r\n\tEhelyett értesítés jelenik meg, ha új frissítések állnak rendelkezésre.\r\n\tEzenkívül letiltja a kézbesítés-optimalizálási szolgáltatást.",
+	"driversTip": "Hasznos, ha a Windows Update folyamatosan lecseréli a\r\n\tmegfelően működő drivert egy hibással.",
+	"telemetryServicesTip": "A telemetriai szolgáltatások nyomon követik és naplózzák a használati adatokat, visszajelzést küldenek\r\n\telemzés céljából a Microsoftnak.",
+	"privacyTip": "Extra adatvédelmi beállítások, amelyek letiltják a következőket:\r\n\r\n\t- Biometrikus adatok\r\n\t- Geolokáció\r\n\t- Alkalmazások megosztása az eszközök között\r\n\t- Szövegnaplózás\r\n\t- Diagnosztika",
+	"ccTip": "A Cloud Clipboard megosztja a vágólap adatait az eszközökön.\r\n\tLehetővé teszi a másolást az egyik eszközre, és a beillesztést egy másikra.\r\n\tMicrosoft-fiókkal való bejelentkezés szükséges.",
+	"cortanaTip": "A Cortana egy virtuális AI-alapú asszisztens.\r\n\r\n\t- Letiltja a Cortanát.\r\n\t- Letiltja a webes keresést a Start menüben\r\n\t- Megakadályozza a keresési előzmények megőrzését",
+	"sensorTip": "Az érzékelők működését kezelő szolgáltatások,\r\n\tmint az automatikus forgatás, automatikus fényerő stb.\r\n\tCsak táblagépeken vagy érintőképernyős eszközökön használható.",
 	"castTip": "Eltávolítja a jobb gombbal történő kattintást a médiatartalom Miracast eszközökkel való megosztásához.",
 	"gameBarTip": "A Game Bar egy gyors hozzáférésű menü az Xbox játékszolgáltatásokhoz.",
-	"insiderTip": "A Windows Insider program lehetővé teszi a legújabb szolgáltatások kipróbálását
-	mielőtt nyilvánosságra hozzák őket.
-	Feleslegesnek azoknak a felhasználók számára, akik nem kívánnak részt venni benne.",
+	"insiderTip": "A Windows Insider program lehetővé teszi a legújabb szolgáltatások kipróbálását\r\n\tmielőtt nyilvánosságra hozzák őket.\r\n\tFeleslegesnek azoknak a felhasználók számára, akik nem kívánnak részt venni benne.",
 	"tpmTip": "Kikerüli a Secure Boot és a TPM 2.0 követelményeit, lehetővé téve a Windows 11-re való frissítést.",
 	"leftTaskbarTip": "A tálcaikonokat balra igazítja.",
 	"snapAssistTip": "Letiltja a Snap Assist Flyout funkciót, amikor a nagyítás gombokat lebegteti.",
@@ -422,18 +375,15 @@
 	"hibernateTip": "Letiltja a Windows hibernált funkcióját.",
 	"smb1Sw": "Az SMBv1 protokoll letiltása",
 	"smb2Sw": "Az SMBv2 protokoll letiltása",
-	"smbTip": "Az SMB{v} protokoll felelős a Windows számítógépek közötti fájlmegosztásért.
-	Lecserélték SMBv3-ra, ami biztonságosabb.",
+	"smbTip": "Az SMB{v} protokoll felelős a Windows számítógépek közötti fájlmegosztásért.\r\n\tLecserélték SMBv3-ra, ami biztonságosabb.",
 	"smb2Warning": "Az SMBv2 letiltása az SMBv3-at is letiltja, mivel ugyanazt a protokollvermet használják.",
 	"ntfsStampSw": "Az NTFS időbélyegző letiltása",
-	"ntfsStampTip": "A fájl utolsó elérési időpontjának bélyegzőjét jelzi.
-	Kikapcsolása csökkentheti a lemezeken végzett I/O műveleteket.",
+	"ntfsStampTip": "A fájl utolsó elérési időpontjának bélyegzőjét jelzi.\r\n\tKikapcsolása csökkentheti a lemezeken végzett I/O műveleteket.",
 	"autoStartToggle": "Kezdje a Windows rendszerrel",
 	"nvidiaTelemetrySw": "Az NVIDIA telemetria letiltása",
 	"dnsTitle": "DNS-kiszolgáló gyors cseréje",
 	"vbsSw": "Virtualizáció alapú biztonság kikapcsolása",
-	"vbsTip": "A kernel olyan funkciója, amely megakadályozza a kártékony driverek folyamatokba történő betöltését.
-	Ez negatív hatással van a teljesítményre.",
+	"vbsTip": "A kernel olyan funkciója, amely megakadályozza a kártékony driverek folyamatokba történő betöltését.\r\n\tEz negatív hatással van a teljesítményre.",
 	"winSearchSw": "Keresés letiltása",
 	"winSearchTip": "Letiltja a Windows keresőszolgáltatást.",
 	"storeUpdatesSw": "A Microsoft Store frissítéseinek letiltása",
@@ -462,7 +412,7 @@
 	"chkCustomDns": "Állítson be egy egyéni DNS-t",
 	"btnSetDns": "Állítson be egy DNS-t",
 	"copilotSw": "CoPilot AI kikapcsolása",
-    "copilotTip": "Teljesen kikapcsolja a CoPilot AI funkciót.",
+	"copilotTip": "Teljesen kikapcsolja a CoPilot AI funkciót.",
 	"btnReinforce": "Iránypontok erősítése",
 	"msgReinforce": "Biztos vagy benne, hogy újra alkalmazod az aktuális iránypontokat?",
 	"newsInterestsSw": "Hírek és érdeklődések kikapcsolása",
@@ -474,11 +424,11 @@
 	"autoUpdateToggle": "Frissítés indításkor",
 	"modernStandbySw": "Modern készenléti állapot kikapcsolása",
 	"label24": "Rendszerváltozók szerkesztője",
-    "label23": "Új rendszerváltozó útvonala:",
-    "button3": "Hozzáadás",
-    "label21": "Rendszerváltozók",
-    "button1": "Törlés",
-    "button2": "Frissítés",
+	"label23": "Új rendszerváltozó útvonala:",
+	"button3": "Hozzáadás",
+	"label21": "Rendszerváltozók",
+	"button1": "Törlés",
+	"button2": "Frissítés",
 	"btnFind": "Keresés",
 	"btnKill": "Leállítás",
 	"cleanerAnalyzing": "A kijelölt helyek elemzése…",
@@ -648,5 +598,96 @@
 	"daTrayWatching": "Figyelés",
 	"daLogFile": "Naplófájl",
 	"daCsvFile": "CSV-fájl",
-	"daExportFailed": "A fájl mentése nem sikerült."
+	"daExportFailed": "A fájl mentése nem sikerült.",
+	"diagTab": "Auto-Repair",
+	"diagHealthScore": "Health Score",
+	"diagActiveFaults": "Active Faults",
+	"diagAutoFixed": "Auto-Fixed",
+	"diagSelfHeals": "Runtime Self-Heals",
+	"diagEngineCap": "Failure Detection \u0026 Automatic Bug-Fixing Engine",
+	"diagIdleStatus": "Run a deep system scan to detect Windows \u0026 Optimizer faults and repair them automatically with rollback checkpoints.",
+	"diagScanNow": "Scan System",
+	"diagFastScan": "Fast Scan",
+	"diagCancel": "Cancel",
+	"diagAutoFixAll": "Auto-Fix Safe Issues",
+	"diagDryRun": "Simulate Fix",
+	"diagFixSelected": "Fix Selected",
+	"diagRollback": "Rollback Last Fix",
+	"diagExport": "Export Report",
+	"diagFixThis": "Fix This Issue",
+	"diagClearHistory": "Clear History",
+	"diagFindingsCap": "Detected System \u0026 Application Faults",
+	"diagTelemetryCap": "Parallel Probe Execution Telemetry",
+	"diagRuntimeCap": "Runtime Self-Healing \u0026 Watchdog Log",
+	"diagFilterAll": "All",
+	"diagFilterCritical": "Critical",
+	"diagFilterAutoFix": "Auto-Fixable",
+	"diagFilterFixed": "Fixed",
+	"diagFilterTelemetry": "Telemetry",
+	"diagFilterRuntime": "Runtime Self-Healing",
+	"diagSelectAll": "Toggle selection",
+	"diagSearchCue": "Filter faults by title, rule, or cause...",
+	"diagEmptyBeforeScan": "Click \"Scan System\" to run 48 parallel capability-gated probes across your OS and Optimizer.",
+	"diagEmptyHealthy": "No faults match this filter. Your system looks healthy!",
+	"diagDetailsCap": "Fault Root-Cause \u0026 Remediation Inspector",
+	"diagSelectPrompt": "Select a detected fault above to inspect its root cause, technical evidence, and automated remediation plan.",
+	"diagLblDescription": "Description: ",
+	"diagLblRootCause": "Root Cause: ",
+	"diagLblEvidence": "Evidence: ",
+	"diagLblRemediation": "Automated Fix: ",
+	"diagLblOutcome": "Outcome: ",
+	"diagNoRuntimeIncidents": "No runtime faults recorded. The Self-Healing Engine is actively protecting Optimizer.",
+	"diagIncidentCount": "{0} incident(s)",
+	"diagShowingCount": "{0} of {1} finding(s)",
+	"diagScanningStart": "Initializing 48 parallel diagnostic probes...",
+	"diagFastScanningStart": "Running parallel fast scan...",
+	"diagScanComplete": "Scan completed in {0:0.0}s ({4} workers, {5}) — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable).",
+	"diagScanCancelled": "Diagnostic scan cancelled.",
+	"diagSimulating": "Simulating auto-repairs (dry-run)...",
+	"diagDryRunDone": "[DRY-RUN] Simulated {0} safe auto-fix(es). No system changes were made.",
+	"diagNoTelemetry": "Run a diagnostic scan to view per-probe execution timings.",
+	"diagAutoFixing": "Running automatic bug-fixing engine on safe issues...",
+	"diagAutoFixDone": "Auto-Repair complete: {0} of {1} safe issue(s) fixed. New Health Score: {2}/100.",
+	"diagFixingSelected": "Repairing {0} selected issue(s)...",
+	"diagSelectedDone": "Repaired {0} of {1} selected issue(s). Health Score: {2}/100.",
+	"diagNoRollback": "No restorable repair checkpoint is available.",
+	"diagConfirmRollback": "Restore the last automatic repair checkpoint?\n\n{0} ({1:yyyy-MM-dd HH:mm:ss})",
+	"diagExported": "Diagnostic report exported to {0}",
+	"diagOn": "Active",
+	"diagOff": "Off",
+	"optAutoRepair": "Failure Detection \u0026 Self-Healing",
+	"optAutoHealToggle": "Automatically self-heal runtime errors",
+	"optWatchdogToggle": "Background health watchdog monitor",
+	"optBackupToggle": "Create rollback checkpoints before auto-fixes",
+	"diagStartWebApi": "Start Web API",
+	"diagStopWebApi": "Stop Web API",
+	"diagWebApiStopped": "Embedded Web Dashboard \u0026 REST API server stopped.",
+	"diagFleetScan": "Fleet Scan",
+	"diagFleetCap": "Multi-OS Remote Fleet Orchestrator",
+	"diagFilterFleet": "Fleet",
+	"diagFleetHint": "Use \"Fleet Scan\" to query remote Linux, macOS, Windows, or BSD Optimizer agents via HTTP/HTTPS or SSH.",
+	"diagNoFleetData": "No remote fleet scan executed yet.",
+	"diagFleetRunning": "Orchestrating parallel diagnostics across remote fleet nodes...",
+	"diagOsEssentials": "OS Essentials",
+	"diagEssentialsCap": "OS Essential Apps \u0026 System Readiness Advisor",
+	"diagFilterEssentials": "OS Essentials",
+	"diagEssentialsHint": "Click \"OS Essentials\" to inspect any OS and list all required apps \u0026 runtimes.",
+	"diagNoEssentials": "No OS essentials analysis executed yet.",
+	"diagDefinitiveRepair": "Definitive Full Repair",
+	"diagConfirmDefinitive": "Run Complete Definitive System Repair?\n\nThis will:\n1. Deep-scan all 42 probes (missing files, registry/shell corruption, locks, conflicts, network, disk \u0026 services)\n2. Apply ordered atomic repairs with automatic rollback checkpoints\n3. Re-scan to verify every repaired fault is permanently resolved.",
+	"diagDefinitiveRunning": "Running closed-loop definitive repair (Scan -\u003e Atomic Fix -\u003e Verification)...",
+	"diagDefinitiveDone": "Definitive Repair verified in {0:0.0}s: Health {1} -\u003e {2}/100 ({3:+#;-#;0}) | Repaired: {4} | Verified Resolved: {5} | Remaining: {6}.",
+	"appsAutoDetect": "Auto-Detect Needed",
+	"appsAutoDetecting": "Detecting...",
+	"appsAutoDetectTip": "Automatically inspect the OS and select every missing runtime \u0026 app needed for full performance",
+	"appsAutoDetectRunning": "Scanning OS, DLLs, runtimes \u0026 installed software to find everything your system needs...",
+	"appsAutoDetectDone": "Auto-Detect ({0}): {1} catalog app(s) auto-selected + {2} OS runtime(s) missing ({3}/{4} already installed).",
+	"appsAutoDetectAllGood": "Your system already has all essential runtimes, codecs, archivers, and core apps installed!",
+	"appsShowNeededOnly": "Needed only ({0})",
+	"appsShowAll": "Show all apps",
+	"appsCheckUpdates": "Check Updates",
+	"appsCheckingUpdates": "Checking all installed applications for updates via winget...",
+	"diagProfiles": "1-Click Profiles",
+	"diagDnsBench": "DNS Benchmark",
+	"diagSchedule": "Auto-Schedule"
 }

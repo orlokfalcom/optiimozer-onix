@@ -1117,5 +1117,49 @@ namespace Optimizer {
                 SilentOps.ProcessTweaksWindows11();
             }
         }
+
+        internal static string ComputeFileSha256(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return string.Empty;
+            try
+            {
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                using (FileStream fs = File.OpenRead(filePath))
+                {
+                    byte[] hash = sha.ComputeHash(fs);
+                    System.Text.StringBuilder sb = new System.Text.StringBuilder(hash.Length * 2);
+                    for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                    return sb.ToString();
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        internal static bool VerifyAuthenticodeSignature(string filePath, out string publisher)
+        {
+            publisher = string.Empty;
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+            try
+            {
+                using (System.Security.Cryptography.X509Certificates.X509Certificate cert =
+                    System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(filePath))
+                {
+                    if (cert == null) return false;
+                    using (System.Security.Cryptography.X509Certificates.X509Certificate2 cert2 =
+                        new System.Security.Cryptography.X509Certificates.X509Certificate2(cert))
+                    {
+                        publisher = cert2.Subject ?? string.Empty;
+                        return cert2.Verify();
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 }

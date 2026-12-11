@@ -37,6 +37,9 @@ namespace Optimizer {
             // Heavy probes (skipped in --fast mode)
             new ProbeDescriptor { Id = "WIN_DISM", Name = "Windows Component Store (DISM/SFC)", RequiredCapabilities = PlatformCapabilities.WindowsDismSfc, Heavy = true, Run = ProbeComponentStoreHealth },
             new ProbeDescriptor { Id = "WIN_DISK_BSOD", Name = "NTFS Dirty Bit, Disk SMART & BSOD Crash Analysis", RequiredCapabilities = PlatformCapabilities.FileSystem | PlatformCapabilities.Registry, Heavy = true, Run = ProbeDiskDirtyAndBsodSymptoms },
+            new ProbeDescriptor { Id = "WIN_PNP_DRIVERS", Name = "PnP Hardware Drivers & Device Manager Errors", RequiredCapabilities = PlatformCapabilities.WindowsWmi, Heavy = true, Run = ProbePnpDriverErrors },
+            new ProbeDescriptor { Id = "UNI_DISK_SMART", Name = "SSD/HDD SMART Predictive Failure Monitor", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = true, Run = ProbeDiskSmartHealth },
+            new ProbeDescriptor { Id = "WIN_BSOD_PARSER", Name = "BSOD BugCheck Stop-Code Event Analyzer", RequiredCapabilities = PlatformCapabilities.WindowsEventLog, Heavy = true, Run = ProbeBsodEventParser },
             new ProbeDescriptor { Id = "WIN_WMI", Name = "WMI Repository Consistency", RequiredCapabilities = PlatformCapabilities.WindowsWmi, Heavy = true, Run = ProbeWmiRepository },
             new ProbeDescriptor { Id = "WIN_EVENTLOG", Name = "Windows Event Log Crash Patterns", RequiredCapabilities = PlatformCapabilities.WindowsEventLog, Heavy = true, Run = ProbeWindowsCrashEvents },
             new ProbeDescriptor { Id = "POSIX_PKG", Name = "POSIX Package Manager Health", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.PackageManagement, Heavy = true, Run = ProbePosixPackageManager },
@@ -82,7 +85,10 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "WIN_TLS", Name = "Windows SCHANNEL TLS 1.2 Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeWindowsTlsHardening },
             new ProbeDescriptor { Id = "WIN_REG_CONFLICTS", Name = "Windows Registry Associations, AppInit & Orphan Conflicts", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryConflictsAndOrphans },
             new ProbeDescriptor { Id = "WIN_SHELL_COM", Name = "Shell File Associations, Userinit & Audio Stack Symptoms", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeShellAssociationsAndAudio },
-            new ProbeDescriptor { Id = "WIN_SECURITY_UAC", Name = "UAC, Defender Policy, Time Sync & Core OS Services", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeSecurityUacAndCoreServices }
+            new ProbeDescriptor { Id = "WIN_SECURITY_UAC", Name = "UAC, Defender Policy, Time Sync & Core OS Services", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeSecurityUacAndCoreServices },
+            new ProbeDescriptor { Id = "SEC_SMBV1_RDP", Name = "SMBv1 & RDP Network Level Authentication Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeSmbAndRdpHardening },
+            new ProbeDescriptor { Id = "SEC_DEFENDER_EXCL", Name = "Windows Defender Suspicious Exclusions Audit", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeDefenderSuspiciousExclusions },
+            new ProbeDescriptor { Id = "SEC_PS_POLICY", Name = "PowerShell Execution Policy Hardening Audit", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbePowerShellSecurity }
         };
 
         internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
@@ -365,12 +371,20 @@ namespace Optimizer {
                 DefinitiveRepairResult result = new DefinitiveRepairResult { DryRun = dryRun };
 
                 DiagnosticScanOptions scanOpts = new DiagnosticScanOptions { FastMode = fastMode, DryRun = dryRun, MaxParallelism = 0 };
-                progress?.Report(new DiagnosticProgress { CurrentStep = 1, TotalSteps = 3, CurrentProbe = "Phase 1/3", StatusMessage = "Phase 1/3: Deep scanning all 42 probes for errors, symptoms & missing files..." });
+                progress?.Report(new DiagnosticProgress { CurrentStep = 1, TotalSteps = 3, CurrentProbe = "Phase 1/3", StatusMessage = "Phase 1/3: Deep scanning all 48 probes for errors, drivers, SMART, security & missing files..." });
                 DiagnosticReport before = ScanAll(progress, cancellationToken, scanOpts);
                 result.BeforeScore = before.HealthScore;
                 result.InitialFaultCount = before.Findings.Count(f => f.Status != FaultStatus.Fixed);
                 result.ActionLog.Add(string.Format(CultureInfo.InvariantCulture, "[Phase 1] Initial scan: Score {0}/100, {1} fault(s) detected ({2} ms).",
                     before.HealthScore, result.InitialFaultCount, before.ScanDurationMs));
+
+                if (!dryRun && PlatformManager.IsWindows && before.Findings.Any(f => f != null && f.CanAutoFix))
+                {
+                    if (RollbackManager.CreateWindowsSystemRestorePoint("Optimizer Definitive Repair", out string vssMsg))
+                    {
+                        result.ActionLog.Add("[VSS] " + vssMsg);
+                    }
+                }
 
                 // Phase 2: Ordered definitive repairs
                 List<FaultFinding> targets = before.Findings
@@ -3414,6 +3428,347 @@ namespace Optimizer {
                                 return vac.Succeeded
                                     ? FixOutcome.Ok("Vacuumed systemd journal to 200 MB.")
                                     : FixOutcome.Fail("journalctl vacuum failed (root privileges required).");
+                            }));
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePnpDriverErrors(List<FaultFinding> findings, CancellationToken ct)
+        {
+            if (!PlatformManager.IsWindows) return;
+            try
+            {
+                List<string> brokenDevices = new List<string>();
+                using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher(
+                    "SELECT Name, ConfigManagerErrorCode, PNPDeviceID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode != 0"))
+                using (System.Management.ManagementObjectCollection results = s.Get())
+                {
+                    foreach (System.Management.ManagementBaseObject mo in results)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        int code = Convert.ToInt32(mo["ConfigManagerErrorCode"] ?? 0, CultureInfo.InvariantCulture);
+                        if (code == 22) continue; // Code 22 = manually disabled by user (intentional)
+                        string name = Convert.ToString(mo["Name"] ?? "Unknown Device", CultureInfo.InvariantCulture);
+                        brokenDevices.Add(string.Format(CultureInfo.InvariantCulture, "{0} (Code {1})", name, code));
+                    }
+                }
+
+                if (brokenDevices.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "HW_PNP_DRIVER_ERRORS",
+                        FaultCategory.SystemIntegrity,
+                        FaultSeverity.Warning,
+                        FixSafety.Moderate,
+                        string.Format(CultureInfo.InvariantCulture, "{0} hardware device(s) reporting missing or failing drivers", brokenDevices.Count),
+                        "Device Manager reports hardware with error codes (e.g. Code 10/28/43), causing missing audio, Wi-Fi, GPU, or USB instability.",
+                        "Missing driver package, corrupted INF, or failed Windows Update driver install.",
+                        string.Join(" | ", brokenDevices.Take(6)),
+                        "Trigger PnP hardware rescan (`pnputil /scan-devices`) and inspect vendor drivers (Intel/AMD/NVIDIA/Realtek).",
+                        token =>
+                        {
+                            CommandResult r = Utilities.RunCommandWithOutput("pnputil /scan-devices", 30000, token);
+                            return r.Succeeded
+                                ? FixOutcome.Ok("Triggered PnP hardware device driver rescan (`pnputil /scan-devices`).")
+                                : FixOutcome.Fail("pnputil scan failed (code " + r.ExitCode + ").");
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeDiskSmartHealth(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                if (PlatformManager.IsWindows)
+                {
+                    List<string> failingDisks = new List<string>();
+                    using (System.Management.ManagementObjectSearcher s = new System.Management.ManagementObjectSearcher(
+                        "SELECT Model, Status FROM Win32_DiskDrive"))
+                    using (System.Management.ManagementObjectCollection drives = s.Get())
+                    {
+                        foreach (System.Management.ManagementBaseObject mo in drives)
+                        {
+                            string st = Convert.ToString(mo["Status"] ?? "OK", CultureInfo.InvariantCulture);
+                            string model = Convert.ToString(mo["Model"] ?? "Disk", CultureInfo.InvariantCulture);
+                            if (!string.Equals(st, "OK", StringComparison.OrdinalIgnoreCase))
+                            {
+                                failingDisks.Add(model + " (" + st + ")");
+                            }
+                        }
+                    }
+
+                    try
+                    {
+                        using (System.Management.ManagementObjectSearcher smart = new System.Management.ManagementObjectSearcher(
+                            @"\\.\root\wmi", "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus"))
+                        using (System.Management.ManagementObjectCollection col = smart.Get())
+                        {
+                            foreach (System.Management.ManagementBaseObject mo in col)
+                            {
+                                bool pred = mo["PredictFailure"] != null && Convert.ToBoolean(mo["PredictFailure"], CultureInfo.InvariantCulture);
+                                if (pred)
+                                {
+                                    failingDisks.Add("SMART PredictFailure: " + Convert.ToString(mo["InstanceName"] ?? "StorageDrive", CultureInfo.InvariantCulture));
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+
+                    if (failingDisks.Count > 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "HW_DISK_SMART_FAILURE",
+                            FaultCategory.SystemIntegrity,
+                            FaultSeverity.Critical,
+                            FixSafety.ManualGuided,
+                            "Storage drive SMART predictive failure warning detected!",
+                            "One or more SSD/HDD drives reported degraded status or imminent SMART failure.",
+                            "Failing NAND flash blocks, bad disk sectors, or storage controller degradation.",
+                            string.Join(" | ", failingDisks.Take(4)),
+                            "Back up all critical files immediately and replace the affected drive.",
+                            null));
+                    }
+                }
+                else
+                {
+                    CommandResult sm = Utilities.RunCommandWithOutput("smartctl --scan 2>/dev/null", 5000, ct);
+                    if (!sm.TimedOut && sm.Succeeded && !string.IsNullOrWhiteSpace(sm.StdOut))
+                    {
+                        foreach (string line in sm.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Take(4))
+                        {
+                            string dev = line.Split(' ')[0].Trim();
+                            if (!dev.StartsWith("/dev/", StringComparison.Ordinal)) continue;
+                            CommandResult h = Utilities.RunCommandWithOutput("smartctl -H " + dev + " 2>/dev/null", 5000, ct);
+                            if (!h.TimedOut && h.StdOut != null && h.StdOut.IndexOf("FAILED", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                findings.Add(CreateFinding(
+                                    "HW_DISK_SMART_FAILURE",
+                                    FaultCategory.PosixSystem,
+                                    FaultSeverity.Critical,
+                                    FixSafety.ManualGuided,
+                                    "SMART health test FAILED on " + dev,
+                                    "The storage drive reported an imminent hardware failure via SMART.",
+                                    "Bad blocks or SSD wear-out limit reached.",
+                                    h.StdOut.Trim(),
+                                    "Back up critical data immediately and replace " + dev + ".",
+                                    null));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeBsodEventParser(List<FaultFinding> findings, CancellationToken ct)
+        {
+            if (!PlatformManager.IsWindows) return;
+            try
+            {
+                DateTime cutoff = DateTime.Now.AddDays(-30);
+                List<string> stopCodes = new List<string>();
+                using (EventLog sysLog = new EventLog("System"))
+                {
+                    int inspected = 0;
+                    for (int i = sysLog.Entries.Count - 1; i >= 0 && inspected < 400; i--, inspected++)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        EventLogEntry entry = sysLog.Entries[i];
+                        if (entry.TimeGenerated < cutoff) break;
+                        if ((entry.InstanceId & 0xFFFF) == 1001 &&
+                            entry.Source != null &&
+                            entry.Source.IndexOf("BugCheck", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            Match m = Regex.Match(entry.Message ?? string.Empty, @"0x[0-9a-fA-F]{6,8}");
+                            string code = m.Success ? m.Value : "UnknownStopCode";
+                            stopCodes.Add(string.Format(CultureInfo.InvariantCulture, "{0} ({1:yyyy-MM-dd HH:mm})", code, entry.TimeGenerated));
+                            if (stopCodes.Count >= 5) break;
+                        }
+                    }
+                }
+
+                if (stopCodes.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "SYS_BSOD_BUGCHECK_CODES",
+                        FaultCategory.SystemIntegrity,
+                        stopCodes.Count >= 2 ? FaultSeverity.Warning : FaultSeverity.Info,
+                        FixSafety.Moderate,
+                        string.Format(CultureInfo.InvariantCulture, "Parsed {0} Windows BSOD BugCheck stop code(s) in last 30 days", stopCodes.Count),
+                        "Windows System Event Log recorded BugCheck 1001 kernel crashes with stop codes.",
+                        "Unstable kernel driver, corrupted system files, or overclock/RAM error.",
+                        string.Join(" | ", stopCodes),
+                        "Run DISM /RestoreHealth + SFC /scannow and update GPU/chipset drivers.",
+                        token =>
+                        {
+                            CommandResult d = Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /RestoreHealth", 600000, token);
+                            CommandResult s = Utilities.RunCommandWithOutput("sfc /scannow", 300000, token);
+                            return FixOutcome.Ok("Completed DISM + SFC kernel/system binary repair (codes " + d.ExitCode + "/" + s.ExitCode + ").", null, requiresRestart: true);
+                        }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeSmbAndRdpHardening(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // 1. Check legacy SMBv1 server enabled (WannaCry / EternalBlue vulnerability)
+            try
+            {
+                const string smbKey = @"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(smbKey, false))
+                {
+                    object val = rk != null ? rk.GetValue("SMB1") : null;
+                    if (val != null && Convert.ToInt32(val, CultureInfo.InvariantCulture) == 1)
+                    {
+                        findings.Add(CreateFinding(
+                            "SEC_SMBV1_ENABLED",
+                            FaultCategory.SystemPolicies,
+                            FaultSeverity.Critical,
+                            FixSafety.SafeAuto,
+                            "Legacy insecure SMBv1 protocol is enabled",
+                            "SMBv1 is deprecated and vulnerable to worm/ransomware remote code execution exploits.",
+                            "Legacy network share compatibility setting left enabled.",
+                            @"HKLM\" + smbKey + @"\SMB1 = 1",
+                            "Disable SMBv1 (`SMB1 = 0`) with atomic rollback checkpoint.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_SMBV1_ENABLED", "Disable legacy SMBv1");
+                                RollbackManager.CaptureRegistryValue(snap, true, smbKey, "SMB1");
+                                RollbackManager.CommitSnapshot(snap);
+                                using (RegistryKey w = Registry.LocalMachine.CreateSubKey(smbKey))
+                                {
+                                    w.SetValue("SMB1", 0, RegistryValueKind.DWord);
+                                }
+                                return FixOutcome.Ok("Disabled legacy SMBv1 protocol.", snap.Id, requiresRestart: true);
+                            }));
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Check RDP enabled without Network Level Authentication (NLA)
+            try
+            {
+                const string tsKey = @"SYSTEM\CurrentControlSet\Control\Terminal Server";
+                const string rdpTcpKey = @"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp";
+                bool rdpEnabled = false;
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(tsKey, false))
+                {
+                    object deny = rk != null ? rk.GetValue("fDenyTSConnections") : null;
+                    if (deny != null && Convert.ToInt32(deny, CultureInfo.InvariantCulture) == 0) rdpEnabled = true;
+                }
+                if (rdpEnabled)
+                {
+                    using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(rdpTcpKey, false))
+                    {
+                        object nla = rk != null ? rk.GetValue("UserAuthentication") : null;
+                        if (nla != null && Convert.ToInt32(nla, CultureInfo.InvariantCulture) == 0)
+                        {
+                            findings.Add(CreateFinding(
+                                "SEC_RDP_NO_NLA",
+                                FaultCategory.SystemPolicies,
+                                FaultSeverity.Critical,
+                                FixSafety.SafeAuto,
+                                "Remote Desktop (RDP) is enabled without Network Level Authentication (NLA)",
+                                "RDP without NLA exposes the pre-authentication login surface to brute-force and BlueKeep-style exploits.",
+                                "UserAuthentication=0 on RDP-Tcp while RDP connections are allowed.",
+                                @"HKLM\" + rdpTcpKey + @"\UserAuthentication = 0",
+                                "Enforce RDP Network Level Authentication (`UserAuthentication = 1`) with rollback.",
+                                token =>
+                                {
+                                    RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_RDP_NO_NLA", "Enforce RDP NLA");
+                                    RollbackManager.CaptureRegistryValue(snap, true, rdpTcpKey, "UserAuthentication");
+                                    RollbackManager.CommitSnapshot(snap);
+                                    using (RegistryKey w = Registry.LocalMachine.OpenSubKey(rdpTcpKey, true))
+                                    {
+                                        w.SetValue("UserAuthentication", 1, RegistryValueKind.DWord);
+                                    }
+                                    return FixOutcome.Ok("Enforced Network Level Authentication (NLA) on RDP.", snap.Id);
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeDefenderSuspiciousExclusions(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                const string pathsKey = @"SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths";
+                List<string> risky = new List<string>();
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(pathsKey, false))
+                {
+                    if (rk != null)
+                    {
+                        foreach (string name in rk.GetValueNames())
+                        {
+                            string n = (name ?? string.Empty).Trim().ToLowerInvariant();
+                            if (n == "c:\\" || n == "c:" || n == "d:\\" || n.Contains("\\temp") || n.Contains("\\appdata") || n == "c:\\users" || n == "c:\\windows")
+                            {
+                                risky.Add(name);
+                            }
+                        }
+                    }
+                }
+                if (risky.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "SEC_DEFENDER_RISKY_EXCLUSIONS",
+                        FaultCategory.SystemPolicies,
+                        FaultSeverity.Critical,
+                        FixSafety.ManualGuided,
+                        string.Format(CultureInfo.InvariantCulture, "{0} overly broad/suspicious Windows Defender path exclusion(s) found", risky.Count),
+                        "Broad exclusions like C:\\, Temp, or AppData disable malware scanning across sensitive locations — a very common persistence technique.",
+                        "Malware tampering or overly broad manual antivirus exclusion.",
+                        string.Join(", ", risky.Take(5)),
+                        "Inspect and remove broad exclusions in Windows Security -> Virus & Threat Protection -> Exclusions.",
+                        null));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePowerShellSecurity(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                const string psKey = @"SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(psKey, false))
+                {
+                    string pol = rk != null ? (rk.GetValue("ExecutionPolicy") as string) : null;
+                    if (!string.IsNullOrWhiteSpace(pol) &&
+                        (string.Equals(pol.Trim(), "Bypass", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(pol.Trim(), "Unrestricted", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        findings.Add(CreateFinding(
+                            "SEC_POWERSHELL_UNRESTRICTED",
+                            FaultCategory.SystemPolicies,
+                            FaultSeverity.Warning,
+                            FixSafety.SafeAuto,
+                            "System-wide PowerShell ExecutionPolicy is set to '" + pol.Trim() + "'",
+                            "Leaving machine-wide PowerShell execution set to Unrestricted/Bypass allows downloaded scripts to run without signing warnings.",
+                            "Previous script lowered machine execution policy permanently.",
+                            @"HKLM\" + psKey + @"\ExecutionPolicy = " + pol.Trim(),
+                            "Harden machine ExecutionPolicy to 'RemoteSigned' with atomic rollback.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_POWERSHELL_UNRESTRICTED", "Harden PowerShell ExecutionPolicy");
+                                RollbackManager.CaptureRegistryValue(snap, true, psKey, "ExecutionPolicy");
+                                RollbackManager.CommitSnapshot(snap);
+                                using (RegistryKey w = Registry.LocalMachine.OpenSubKey(psKey, true))
+                                {
+                                    w.SetValue("ExecutionPolicy", "RemoteSigned", RegistryValueKind.String);
+                                }
+                                return FixOutcome.Ok("Hardened PowerShell machine ExecutionPolicy to RemoteSigned.", snap.Id);
                             }));
                     }
                 }

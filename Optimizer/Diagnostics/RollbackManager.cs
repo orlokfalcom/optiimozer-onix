@@ -433,5 +433,54 @@ namespace Optimizer {
                 }
             }
         }
+
+        /// <summary>
+        /// Creates a native Windows VSS System Restore Point via WMI before major definitive repairs or profile changes.
+        /// Fails safely without blocking execution if System Restore is disabled or non-Windows.
+        /// </summary>
+        internal static bool CreateWindowsSystemRestorePoint(string description, out string message)
+        {
+            message = string.Empty;
+            if (!PlatformManager.IsWindows)
+            {
+                message = "VSS Restore Points are Windows-only.";
+                return false;
+            }
+            if (!Utilities.IsAdmin())
+            {
+                message = "Administrator privileges required for VSS Restore Point.";
+                return false;
+            }
+            try
+            {
+                string safeDesc = string.IsNullOrWhiteSpace(description) ? "Optimizer Definitive Repair Checkpoint" : description.Trim();
+                if (safeDesc.Length > 120) safeDesc = safeDesc.Substring(0, 120);
+                using (System.Management.ManagementClass sr = new System.Management.ManagementClass(@"\\.\root\default", "SystemRestore", new System.Management.ObjectGetOptions()))
+                using (System.Management.ManagementBaseObject inParams = sr.GetMethodParameters("CreateRestorePoint"))
+                {
+                    inParams["Description"] = safeDesc;
+                    inParams["RestorePointType"] = 12; // MODIFY_SETTINGS
+                    inParams["EventType"] = 100;       // BEGIN_SYSTEM_CHANGE
+                    using (System.Management.ManagementBaseObject outParams = sr.InvokeMethod("CreateRestorePoint", inParams, null))
+                    {
+                        uint ret = outParams != null && outParams["ReturnValue"] != null
+                            ? Convert.ToUInt32(outParams["ReturnValue"], CultureInfo.InvariantCulture)
+                            : 1u;
+                        if (ret == 0u)
+                        {
+                            message = "Created Windows System Restore Point: " + safeDesc;
+                            return true;
+                        }
+                        message = "VSS CreateRestorePoint returned code " + ret + " (System Protection may be disabled or throttled).";
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                message = "VSS Restore Point skipped: " + ex.Message;
+                return false;
+            }
+        }
     }
 }

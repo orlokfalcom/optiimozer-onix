@@ -99,7 +99,7 @@
 	"startupItemLocation": "位置",
 	"startupItemType": "類型",
 	"txtFeedError": "無網路連線，請再次嘗試重新整理連結",
-	"appsTitle": "快速下載 && 安裝實用應用程式",
+	"appsTitle": "快速下載 \u0026\u0026 安裝實用應用程式",
 	"btnGetFeed": "更新連結",
 	"bitPref": "設定系統架構",
 	"linkWarnings": "查看警告",
@@ -169,7 +169,7 @@
 	"radioCaramel": "焦糖",
 	"radioLime": "萊姆",
 	"radioMinimal": "極簡",
-	"lblUpdating": "檢查 && 更新",
+	"lblUpdating": "檢查 \u0026\u0026 更新",
 	"btnUpdate": "檢查更新",
 	"btnChangelog": "查看更新日誌",
 	"lblUpdateDisabled": "實驗版本中停用",
@@ -277,10 +277,10 @@
 	"hostNotFound": "找不到主機",
 	"pinging": "使用 32 位元組 Ping - 9 次...",
 	"latency": "延遲",
-	"lblSystemTools": "系統 && 工具",
+	"lblSystemTools": "系統 \u0026\u0026 工具",
 	"lblInternet": "網路",
 	"lblCoding": "程式設計",
-	"lblVideoSound": "影片 && 音訊",
+	"lblVideoSound": "影片 \u0026\u0026 音訊",
 	"min": "最小",
 	"max": "最大",
 	"avg": "平均",
@@ -321,88 +321,45 @@
 	"physicalAdapters": "實體網路卡",
 	"virtualAdapters": "虛擬網路卡",
 	"keyboards": "鍵盤",
-	"performanceTip": "收集內部 Windows 設定以最佳化效能。
-	使用上完全安全。
-
-	- 減少強制終止無回應應用程式之前的等待時間。
-	- 減少選單顯示延遲時間。
-	- 停用低磁碟空間檢查通知
-	- 停用搖晃視窗最小化功能
-	- 始終顯示檔案副檔名
-	- 顯示隱藏檔案",
-	"networkTip": "Windows 實現了一個網路節流機制，該機制將限制
-	執行多媒體應用程式時的網路流量。它還可以降低網路的佔用
-	在玩網路遊戲時的表現。",
-	"smartScreenTip": "SmartScreen 自動掃描檔案、下載和網站，阻擋
-	已知的危險內容，並在執行它們之前警告您。",
-	"systemRestoreTip": "系統還原是一個功能，允許將 Windows 的狀態
-	還原到先前的狀態以還原故障或其他問題。",
+	"performanceTip": "收集內部 Windows 設定以最佳化效能。\r\n\t使用上完全安全。\r\n\r\n\t- 減少強制終止無回應應用程式之前的等待時間。\r\n\t- 減少選單顯示延遲時間。\r\n\t- 停用低磁碟空間檢查通知\r\n\t- 停用搖晃視窗最小化功能\r\n\t- 始終顯示檔案副檔名\r\n\t- 顯示隱藏檔案",
+	"networkTip": "Windows 實現了一個網路節流機制，該機制將限制\r\n\t執行多媒體應用程式時的網路流量。它還可以降低網路的佔用\r\n\t在玩網路遊戲時的表現。",
+	"smartScreenTip": "SmartScreen 自動掃描檔案、下載和網站，阻擋\r\n\t已知的危險內容，並在執行它們之前警告您。",
+	"systemRestoreTip": "系統還原是一個功能，允許將 Windows 的狀態\r\n\t還原到先前的狀態以還原故障或其他問題。",
 	"reportingTip": "錯誤報告收集應用程式崩潰和錯誤並將它們傳送給微軟。",
 	"defenderTelemetryTip": "停用 MAPS 回報、檔案範例提交、惡意軟體移除工具感染回報，以及首次封鎖和潛在不需要應用程式防護。這些變更會降低部分雲端輔助防護能力。",
-	"telemetryTasksTip": "遙測服務定期向微軟傳送使用和效能資料，
-	以便未來改進。",
-	"officeTelemetryTip": "Office 遙測定期傳送使用情況和
-	效能資料到微軟，以便未來改進。",
+	"telemetryTasksTip": "遙測服務定期向微軟傳送使用和效能資料，\r\n\t以便未來改進。",
+	"officeTelemetryTip": "Office 遙測定期傳送使用情況和\r\n\t效能資料到微軟，以便未來改進。",
 	"ffTelemetryTip": "停用 Mozilla Firefox 遙測和資料報告服務。",
 	"vsTip": "停用 Visual Studio 遙測和回饋功能，包括 SQM 用戶端。",
-	"chromeTelemetryTip": "停用 Google Chrome 遙測和軟體報告工具
-	（可能會導致 CPU 使用率變高)。",
+	"chromeTelemetryTip": "停用 Google Chrome 遙測和軟體報告工具\r\n\t（可能會導致 CPU 使用率變高)。",
 	"printTip": "列印服務負責檢測、安裝和使用印表機。",
 	"faxTip": "傳真服務負責傳送和接收傳真。",
 	"mediaSharingTip": "媒體播放器分享為 Windows 媒體播放器提供家庭媒體分享。",
-	"stickyTip": "相黏鍵是一個幫助 Windows 使用者的輔助功能
-	對於身心障礙使用者減少了與之相關的運動以避免重複使力傷害。",
-	"homegroupTip": "家庭群組是一個允許分享檔案的功能
-	在家庭網路中使用 Windows 檔案總管。",
-	"superfetchTip": "Superfetch 會將常用應用程式預先載入到記憶體中，導致磁碟佔用率高，
-	尤其是在機械硬碟上更為明顯。",
+	"stickyTip": "相黏鍵是一個幫助 Windows 使用者的輔助功能\r\n\t對於身心障礙使用者減少了與之相關的運動以避免重複使力傷害。",
+	"homegroupTip": "家庭群組是一個允許分享檔案的功能\r\n\t在家庭網路中使用 Windows 檔案總管。",
+	"superfetchTip": "Superfetch 會將常用應用程式預先載入到記憶體中，導致磁碟佔用率高，\r\n\t尤其是在機械硬碟上更為明顯。",
 	"compatTip": "相容性助理服務檢測舊程式中的已知相容性問題。",
 	"disableOneDriveTip": "停用 OneDrive 雲端儲存整合。",
 	"oldMixerTip": "恢復傳統的音量混合器控制面板。",
-	"oldExplorerTip": "- 停用快速存取歷史記錄
-	- 將檔案總管預設檢視設定為「本機」
-	- 停用最近檔案
-	- 從工作列移除搜尋、任務和天氣
-	- 停用檔案歷史記錄功能",
+	"oldExplorerTip": "- 停用快速存取歷史記錄\r\n\t- 將檔案總管預設檢視設定為「本機」\r\n\t- 停用最近檔案\r\n\t- 從工作列移除搜尋、任務和天氣\r\n\t- 停用檔案歷史記錄功能",
 	"adsTip": "阻止廣告顯示在開始選單。",
 	"uODTip": "完全移除 OneDrive 雲端儲存整合。",
 	"peopleTip": "我的人脈是一個在工作列顯示最近聯絡人的新功能。",
 	"longPathsTip": "移除 256 個字元的最大路徑長度限制。",
 	"inkTip": "Windows Ink 提供數位筆支援，可在螢幕上繪圖。",
-	"spellTip": "僅使用觸控鍵盤的功能包括：
-	- 自動校正
-	- 文字建議
-	- 拼字檢查",
+	"spellTip": "僅使用觸控鍵盤的功能包括：\r\n\t- 自動校正\r\n\t- 文字建議\r\n\t- 拼字檢查",
 	"xboxTip": "Xbox Live 服務為 Xbox 遊戲提供串流、錄製和社交功能。",
-	"actionTip": "通知中心是一個通知和快速操作磁貼的中心位置，
-	例如 Wi-Fi、藍牙等。",
-	"autoUpdatesTip": "停用自動下載和安裝 Windows 更新。
-	相反，當有新的更新可用時，會有一個通知。
-	它還停用了傳送最佳化服務。",
-	"driversTip": "當 Windows 更新不斷替換一個適當的
-	有故障的工作磁碟。",
-	"telemetryServicesTip": "遙測服務追蹤並記錄使用資料，傳送回饋
-	供微軟分析。",
-	"privacyTip": "額外的隱私調整停用以下：
-	- 生物識別技術
-	- 地理位置
-	- 跨裝置分享應用程式
-	- 文字日誌記錄器
-	- 診斷",
-	"ccTip": "雲端剪貼簿在您的裝置上分享剪貼簿資料。
-	它允許在一個裝置上複製並黏貼到另一個裝置上。
-	需要微軟帳戶登入。",
-	"cortanaTip": "Cortana 是一個基於人工智慧的虛擬助理。
-	- 停用 Cortana。
-	- 停用開始選單中的網路搜尋
-	- 禁止保留搜尋歷史記錄",
-	"sensorTip": "管理感測器功能的服務，
-	如自動旋轉、自動亮度等。
-	僅適用於平板電腦或帶有觸控螢幕的裝置。",
+	"actionTip": "通知中心是一個通知和快速操作磁貼的中心位置，\r\n\t例如 Wi-Fi、藍牙等。",
+	"autoUpdatesTip": "停用自動下載和安裝 Windows 更新。\r\n\t相反，當有新的更新可用時，會有一個通知。\r\n\t它還停用了傳送最佳化服務。",
+	"driversTip": "當 Windows 更新不斷替換一個適當的\r\n\t有故障的工作磁碟。",
+	"telemetryServicesTip": "遙測服務追蹤並記錄使用資料，傳送回饋\r\n\t供微軟分析。",
+	"privacyTip": "額外的隱私調整停用以下：\r\n\t- 生物識別技術\r\n\t- 地理位置\r\n\t- 跨裝置分享應用程式\r\n\t- 文字日誌記錄器\r\n\t- 診斷",
+	"ccTip": "雲端剪貼簿在您的裝置上分享剪貼簿資料。\r\n\t它允許在一個裝置上複製並黏貼到另一個裝置上。\r\n\t需要微軟帳戶登入。",
+	"cortanaTip": "Cortana 是一個基於人工智慧的虛擬助理。\r\n\t- 停用 Cortana。\r\n\t- 停用開始選單中的網路搜尋\r\n\t- 禁止保留搜尋歷史記錄",
+	"sensorTip": "管理感測器功能的服務，\r\n\t如自動旋轉、自動亮度等。\r\n\t僅適用於平板電腦或帶有觸控螢幕的裝置。",
 	"castTip": "移除右鍵以分享媒體內容到 Miracast 裝置。",
 	"gameBarTip": "遊戲列是 Xbox 遊戲服務的快速存取選單。",
-	"insiderTip": "Windows Insider 計畫允許您在它們公開發布之前測試最新功能	。
-	對於不想參與的使用者來說，它被認為是不必要的服務。",
+	"insiderTip": "Windows Insider 計畫允許您在它們公開發布之前測試最新功能\t。\r\n\t對於不想參與的使用者來說，它被認為是不必要的服務。",
 	"tpmTip": "繞過安全開機和 TPM 2.0 要求，允許升級到 Windows 11。",
 	"leftTaskbarTip": "將工作列圖示向左對齊。",
 	"snapAssistTip": "當滑鼠懸停最大化按鈕時停用 Snap Assist 彈出視窗。",
@@ -420,18 +377,15 @@
 	"hibernateTip": "停用 Windows 休眠功能。",
 	"smb1Sw": "停用 SMBv1 協定",
 	"smb2Sw": "停用 SMBv2 協定",
-	"smbTip": "SMB{v} 協定負責 Windows 系統之間的檔案共享。
-	它已被更安全的 SMBv3 取代。",
+	"smbTip": "SMB{v} 協定負責 Windows 系統之間的檔案共享。\r\n\t它已被更安全的 SMBv3 取代。",
 	"smb2Warning": "停用 SMBv2 也會停用 SMBv3，因為兩者使用相同的通訊協定堆疊。",
 	"ntfsStampSw": "停用 NTFS 時間戳記",
-	"ntfsStampTip": "指示檔案的最後一次存取時間戳記。
-	停用它可以減少磁碟上的 I/O 操作。",
+	"ntfsStampTip": "指示檔案的最後一次存取時間戳記。\r\n\t停用它可以減少磁碟上的 I/O 操作。",
 	"autoStartToggle": "隨 Windows 啟動",
 	"nvidiaTelemetrySw": "停用 NVIDIA 遙測",
 	"dnsTitle": "快速更改 DNS 伺服器",
 	"vbsSw": "停用基於虛擬化的安全性",
-	"vbsTip": "核心功能，防止惡意驅動程式注入處理程序。
-	它對效能有負面影響。",
+	"vbsTip": "核心功能，防止惡意驅動程式注入處理程序。\r\n\t它對效能有負面影響。",
 	"winSearchSw": "停用搜尋",
 	"winSearchTip": "停用 Windows 搜尋服務。",
 	"storeUpdatesSw": "停用 Microsoft Store 更新",
@@ -472,11 +426,11 @@
 	"autoUpdateToggle": "啟動時更新",
 	"modernStandbySw": "停用現代待機",
 	"label24": "系統變量編輯器",
-    "label23": "新系統變量路徑：",
-    "button3": "添加",
-    "label21": "系統變量",
-    "button1": "刪除",
-    "button2": "刷新",
+	"label23": "新系統變量路徑：",
+	"button3": "添加",
+	"label21": "系統變量",
+	"button1": "刪除",
+	"button2": "刷新",
 	"pointings": "指標裝置",
 	"cleanerAnalyzing": "正在分析選取的位置…",
 	"cleanerBreakdown": "明細",
@@ -645,5 +599,96 @@
 	"daTrayWatching": "監看中",
 	"daLogFile": "記錄檔",
 	"daCsvFile": "CSV 檔案",
-	"daExportFailed": "無法儲存檔案。"
+	"daExportFailed": "無法儲存檔案。",
+	"diagTab": "Auto-Repair",
+	"diagHealthScore": "Health Score",
+	"diagActiveFaults": "Active Faults",
+	"diagAutoFixed": "Auto-Fixed",
+	"diagSelfHeals": "Runtime Self-Heals",
+	"diagEngineCap": "Failure Detection \u0026 Automatic Bug-Fixing Engine",
+	"diagIdleStatus": "Run a deep system scan to detect Windows \u0026 Optimizer faults and repair them automatically with rollback checkpoints.",
+	"diagScanNow": "Scan System",
+	"diagFastScan": "Fast Scan",
+	"diagCancel": "Cancel",
+	"diagAutoFixAll": "Auto-Fix Safe Issues",
+	"diagDryRun": "Simulate Fix",
+	"diagFixSelected": "Fix Selected",
+	"diagRollback": "Rollback Last Fix",
+	"diagExport": "Export Report",
+	"diagFixThis": "Fix This Issue",
+	"diagClearHistory": "Clear History",
+	"diagFindingsCap": "Detected System \u0026 Application Faults",
+	"diagTelemetryCap": "Parallel Probe Execution Telemetry",
+	"diagRuntimeCap": "Runtime Self-Healing \u0026 Watchdog Log",
+	"diagFilterAll": "All",
+	"diagFilterCritical": "Critical",
+	"diagFilterAutoFix": "Auto-Fixable",
+	"diagFilterFixed": "Fixed",
+	"diagFilterTelemetry": "Telemetry",
+	"diagFilterRuntime": "Runtime Self-Healing",
+	"diagSelectAll": "Toggle selection",
+	"diagSearchCue": "Filter faults by title, rule, or cause...",
+	"diagEmptyBeforeScan": "Click \"Scan System\" to run 48 parallel capability-gated probes across your OS and Optimizer.",
+	"diagEmptyHealthy": "No faults match this filter. Your system looks healthy!",
+	"diagDetailsCap": "Fault Root-Cause \u0026 Remediation Inspector",
+	"diagSelectPrompt": "Select a detected fault above to inspect its root cause, technical evidence, and automated remediation plan.",
+	"diagLblDescription": "Description: ",
+	"diagLblRootCause": "Root Cause: ",
+	"diagLblEvidence": "Evidence: ",
+	"diagLblRemediation": "Automated Fix: ",
+	"diagLblOutcome": "Outcome: ",
+	"diagNoRuntimeIncidents": "No runtime faults recorded. The Self-Healing Engine is actively protecting Optimizer.",
+	"diagIncidentCount": "{0} incident(s)",
+	"diagShowingCount": "{0} of {1} finding(s)",
+	"diagScanningStart": "Initializing 48 parallel diagnostic probes...",
+	"diagFastScanningStart": "Running parallel fast scan...",
+	"diagScanComplete": "Scan completed in {0:0.0}s ({4} workers, {5}) — Health Score: {1}/100 ({2} fault(s) found, {3} safe auto-fixable).",
+	"diagScanCancelled": "Diagnostic scan cancelled.",
+	"diagSimulating": "Simulating auto-repairs (dry-run)...",
+	"diagDryRunDone": "[DRY-RUN] Simulated {0} safe auto-fix(es). No system changes were made.",
+	"diagNoTelemetry": "Run a diagnostic scan to view per-probe execution timings.",
+	"diagAutoFixing": "Running automatic bug-fixing engine on safe issues...",
+	"diagAutoFixDone": "Auto-Repair complete: {0} of {1} safe issue(s) fixed. New Health Score: {2}/100.",
+	"diagFixingSelected": "Repairing {0} selected issue(s)...",
+	"diagSelectedDone": "Repaired {0} of {1} selected issue(s). Health Score: {2}/100.",
+	"diagNoRollback": "No restorable repair checkpoint is available.",
+	"diagConfirmRollback": "Restore the last automatic repair checkpoint?\n\n{0} ({1:yyyy-MM-dd HH:mm:ss})",
+	"diagExported": "Diagnostic report exported to {0}",
+	"diagOn": "Active",
+	"diagOff": "Off",
+	"optAutoRepair": "Failure Detection \u0026 Self-Healing",
+	"optAutoHealToggle": "Automatically self-heal runtime errors",
+	"optWatchdogToggle": "Background health watchdog monitor",
+	"optBackupToggle": "Create rollback checkpoints before auto-fixes",
+	"diagStartWebApi": "Start Web API",
+	"diagStopWebApi": "Stop Web API",
+	"diagWebApiStopped": "Embedded Web Dashboard \u0026 REST API server stopped.",
+	"diagFleetScan": "Fleet Scan",
+	"diagFleetCap": "Multi-OS Remote Fleet Orchestrator",
+	"diagFilterFleet": "Fleet",
+	"diagFleetHint": "Use \"Fleet Scan\" to query remote Linux, macOS, Windows, or BSD Optimizer agents via HTTP/HTTPS or SSH.",
+	"diagNoFleetData": "No remote fleet scan executed yet.",
+	"diagFleetRunning": "Orchestrating parallel diagnostics across remote fleet nodes...",
+	"diagOsEssentials": "OS Essentials",
+	"diagEssentialsCap": "OS Essential Apps \u0026 System Readiness Advisor",
+	"diagFilterEssentials": "OS Essentials",
+	"diagEssentialsHint": "Click \"OS Essentials\" to inspect any OS and list all required apps \u0026 runtimes.",
+	"diagNoEssentials": "No OS essentials analysis executed yet.",
+	"diagDefinitiveRepair": "Definitive Full Repair",
+	"diagConfirmDefinitive": "Run Complete Definitive System Repair?\n\nThis will:\n1. Deep-scan all 42 probes (missing files, registry/shell corruption, locks, conflicts, network, disk \u0026 services)\n2. Apply ordered atomic repairs with automatic rollback checkpoints\n3. Re-scan to verify every repaired fault is permanently resolved.",
+	"diagDefinitiveRunning": "Running closed-loop definitive repair (Scan -\u003e Atomic Fix -\u003e Verification)...",
+	"diagDefinitiveDone": "Definitive Repair verified in {0:0.0}s: Health {1} -\u003e {2}/100 ({3:+#;-#;0}) | Repaired: {4} | Verified Resolved: {5} | Remaining: {6}.",
+	"appsAutoDetect": "Auto-Detect Needed",
+	"appsAutoDetecting": "Detecting...",
+	"appsAutoDetectTip": "Automatically inspect the OS and select every missing runtime \u0026 app needed for full performance",
+	"appsAutoDetectRunning": "Scanning OS, DLLs, runtimes \u0026 installed software to find everything your system needs...",
+	"appsAutoDetectDone": "Auto-Detect ({0}): {1} catalog app(s) auto-selected + {2} OS runtime(s) missing ({3}/{4} already installed).",
+	"appsAutoDetectAllGood": "Your system already has all essential runtimes, codecs, archivers, and core apps installed!",
+	"appsShowNeededOnly": "Needed only ({0})",
+	"appsShowAll": "Show all apps",
+	"appsCheckUpdates": "Check Updates",
+	"appsCheckingUpdates": "Checking all installed applications for updates via winget...",
+	"diagProfiles": "1-Click Profiles",
+	"diagDnsBench": "DNS Benchmark",
+	"diagSchedule": "Auto-Schedule"
 }

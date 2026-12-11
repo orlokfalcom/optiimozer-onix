@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -18,7 +19,7 @@ namespace Optimizer {
         CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
         StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
         FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
-        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagProfilesBtn, _diagDnsBenchBtn, _diagScheduleBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
         LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterEssentials, _diagFilterFleet, _diagFilterRuntime, _diagToggleSelect;
         TextBox _diagSearch;
         BusyBar _diagBusy;
@@ -75,7 +76,10 @@ namespace Optimizer {
             _diagWebServerBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagFleetScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagEssentialsBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
-            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn });
+            _diagProfilesBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagDnsBenchBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagScheduleBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagProfilesBtn, _diagDnsBenchBtn, _diagScheduleBtn });
 
             // Findings / Telemetry / Essentials / Fleet / Runtime Log Card
             _diagListCard = NewCard(diagnosticsTab);
@@ -119,6 +123,9 @@ namespace Optimizer {
             _diagWebServerBtn.Click += (s, e) => ToggleEmbeddedDashboardServer();
             _diagFleetScanBtn.Click += async (s, e) => await RunFleetOrchestrationDialogAsync();
             _diagEssentialsBtn.Click += async (s, e) => await RunOsEssentialsAdvisorAsync();
+            _diagProfilesBtn.Click += async (s, e) => await RunOneClickProfileDialogAsync();
+            _diagDnsBenchBtn.Click += async (s, e) => await RunDnsBenchmarkDialogAsync();
+            _diagScheduleBtn.Click += (s, e) => RunMaintenanceSchedulerDialog();
             _diagClearRuntimeBtn.Click += (s, e) => { SelfHealingEngine.ClearIncidents(); RefreshDiagnosticsRuntimeList(); UpdateDiagnosticsStats(); };
 
             _diagFilterAll.LinkClicked += (s, e) => SetDiagViewMode(DiagViewMode.All);
@@ -234,6 +241,9 @@ namespace Optimizer {
                 : T("diagStartWebApi", "Start Web API");
             _diagFleetScanBtn.Text = T("diagFleetScan", "Fleet Scan");
             _diagEssentialsBtn.Text = T("diagOsEssentials", "OS Essentials");
+            _diagProfilesBtn.Text = T("diagProfiles", "1-Click Profiles");
+            _diagDnsBenchBtn.Text = T("diagDnsBench", "DNS Benchmark");
+            _diagScheduleBtn.Text = T("diagSchedule", "Auto-Schedule");
             _diagFixSingleBtn.Text = T("diagFixThis", "Fix This Issue");
             _diagClearRuntimeBtn.Text = T("diagClearHistory", "Clear History");
 
@@ -258,7 +268,7 @@ namespace Optimizer {
 
             SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 42 parallel capability-gated probes across your OS and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 48 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
 
             _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
@@ -508,10 +518,26 @@ namespace Optimizer {
                 Label lTok = new Label { Text = "Bearer Auth Token (optional):", Left = Draw.SI(16), Top = Draw.SI(126), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
                 TextBox tbTok = new TextBox { Text = defaultToken, UseSystemPasswordChar = true, Left = Draw.SI(16), Top = Draw.SI(148), Width = Draw.SI(488), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
                 CheckBox chkSimFix = new CheckBox { Text = "Simulate Safe Auto-Fix (--dry-run) across fleet nodes", Left = Draw.SI(16), Top = Draw.SI(184), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                FluentButton btnDiscover = new FluentButton { Text = "Discover LAN", Kind = ButtonKind.Standard, Left = Draw.SI(16), Top = Draw.SI(218), Width = Draw.SI(120), Height = Draw.SI(32) };
+                btnDiscover.Click += async (s, ev) =>
+                {
+                    btnDiscover.Enabled = false;
+                    btnDiscover.Text = "Scanning LAN...";
+                    try
+                    {
+                        List<string> found = await FleetOrchestrator.DiscoverLanAgentsAsync(8787);
+                        if (found.Count > 0) tbHttp.Text = string.Join(",", found);
+                    }
+                    finally
+                    {
+                        btnDiscover.Text = "Discover LAN";
+                        btnDiscover.Enabled = true;
+                    }
+                };
                 FluentButton btnOk = new FluentButton { Text = "Run Fleet Scan", Kind = ButtonKind.Primary, DialogResult = DialogResult.OK, Left = Draw.SI(288), Top = Draw.SI(218), Width = Draw.SI(116), Height = Draw.SI(32) };
                 FluentButton btnCancel = new FluentButton { Text = "Cancel", Kind = ButtonKind.Standard, DialogResult = DialogResult.Cancel, Left = Draw.SI(412), Top = Draw.SI(218), Width = Draw.SI(92), Height = Draw.SI(32) };
 
-                dlg.Controls.AddRange(new Control[] { lHttp, tbHttp, lSsh, tbSsh, lTok, tbTok, chkSimFix, btnOk, btnCancel });
+                dlg.Controls.AddRange(new Control[] { lHttp, tbHttp, lSsh, tbSsh, lTok, tbTok, chkSimFix, btnDiscover, btnOk, btnCancel });
                 dlg.AcceptButton = btnOk;
                 dlg.CancelButton = btnCancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -621,7 +647,7 @@ namespace Optimizer {
                 return;
             }
 
-            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 42 parallel diagnostic probes..."));
+            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 48 parallel diagnostic probes..."));
             if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Essentials || _diagMode == DiagViewMode.Fleet) SetDiagViewMode(DiagViewMode.All);
 
             _diagCts = new CancellationTokenSource();
@@ -837,20 +863,155 @@ namespace Optimizer {
         void RunRollbackLastFix()
         {
             if (_diagBusyFlag) return;
-            RollbackSnapshot latest = RollbackManager.GetLatestRestorableSnapshot();
-            if (latest == null)
+            List<RollbackSnapshot> restorable = RollbackManager.GetSnapshots()
+                .Where(s => !s.Restored && s.Records != null && s.Records.Count > 0)
+                .OrderByDescending(s => s.CreatedAt)
+                .ToList();
+            if (restorable.Count == 0)
             {
                 FluentMessageBox.Show(T("diagNoRollback", "No restorable repair checkpoint is available."), "Optimizer", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            string prompt = string.Format(T("diagConfirmRollback", "Restore the last automatic repair checkpoint?\n\n{0} ({1:yyyy-MM-dd HH:mm:ss})"), latest.Description, latest.CreatedAt);
-            if (FluentMessageBox.Show(prompt, "Optimizer", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            RollbackSnapshot chosen = restorable[0];
+            if (restorable.Count > 1)
+            {
+                using (Form dlg = new Form())
+                {
+                    Palette pal = ThemeManager.Current;
+                    dlg.Text = T("diagRollback", "Rollback Checkpoint History");
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dlg.MaximizeBox = false;
+                    dlg.MinimizeBox = false;
+                    dlg.ClientSize = new Size(Draw.SI(520), Draw.SI(260));
+                    dlg.BackColor = pal.WindowBg;
+                    dlg.ForeColor = pal.TextPrimary;
 
-            FixOutcome outcome = RollbackManager.RestoreSnapshot(latest.Id);
+                    Label lbl = new Label { Text = "Select a checkpoint to restore:", Left = Draw.SI(16), Top = Draw.SI(14), Width = Draw.SI(488), ForeColor = pal.TextPrimary };
+                    ListBox lb = new ListBox { Left = Draw.SI(16), Top = Draw.SI(38), Width = Draw.SI(488), Height = Draw.SI(164), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                    foreach (RollbackSnapshot s in restorable)
+                    {
+                        lb.Items.Add(string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss}  |  [{1}] {2} ({3} item(s))", s.CreatedAt, s.RuleId, s.Description, s.Records.Count));
+                    }
+                    lb.SelectedIndex = 0;
+
+                    FluentButton btnOk = new FluentButton { Text = "Restore Selected", Kind = ButtonKind.Primary, DialogResult = DialogResult.OK, Left = Draw.SI(272), Top = Draw.SI(214), Width = Draw.SI(132), Height = Draw.SI(32) };
+                    FluentButton btnCancel = new FluentButton { Text = "Cancel", Kind = ButtonKind.Standard, DialogResult = DialogResult.Cancel, Left = Draw.SI(412), Top = Draw.SI(214), Width = Draw.SI(92), Height = Draw.SI(32) };
+                    dlg.Controls.AddRange(new Control[] { lbl, lb, btnOk, btnCancel });
+                    dlg.AcceptButton = btnOk;
+                    dlg.CancelButton = btnCancel;
+                    if (dlg.ShowDialog(this) != DialogResult.OK || lb.SelectedIndex < 0) return;
+                    chosen = restorable[lb.SelectedIndex];
+                }
+            }
+            else
+            {
+                string prompt = string.Format(T("diagConfirmRollback", "Restore the last automatic repair checkpoint?\n\n{0} ({1:yyyy-MM-dd HH:mm:ss})"), chosen.Description, chosen.CreatedAt);
+                if (FluentMessageBox.Show(prompt, "Optimizer", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            }
+
+            FixOutcome outcome = RollbackManager.RestoreSnapshot(chosen.Id);
             _diagStatus.Text = outcome.Summary;
             UpdateDiagnosticsButtons();
             FluentMessageBox.Show(outcome.Summary, "Optimizer", MessageBoxButtons.OK, outcome.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
+        async Task RunOneClickProfileDialogAsync()
+        {
+            if (_diagBusyFlag) return;
+            using (Form dlg = new Form())
+            {
+                Palette pal = ThemeManager.Current;
+                dlg.Text = T("diagProfiles", "1-Click Optimization Profiles");
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ClientSize = new Size(Draw.SI(460), Draw.SI(195));
+                dlg.BackColor = pal.WindowBg;
+                dlg.ForeColor = pal.TextPrimary;
+
+                Label lbl = new Label { Text = "Select a reversible optimization profile (creates atomic rollback checkpoint):", Left = Draw.SI(16), Top = Draw.SI(14), Width = Draw.SI(428), ForeColor = pal.TextPrimary };
+                ComboBox cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = Draw.SI(16), Top = Draw.SI(42), Width = Draw.SI(428), BackColor = pal.InputFill, ForeColor = pal.TextPrimary };
+                cmb.Items.AddRange(new object[] { "Gaming / Maximum Performance", "Work / Balanced", "Battery Saver", "Maximum Privacy & Security", "Server / Low-Latency" });
+                cmb.SelectedIndex = 0;
+                CheckBox chkDry = new CheckBox { Text = "Simulate only (--dry-run)", Left = Draw.SI(16), Top = Draw.SI(82), Width = Draw.SI(428), ForeColor = pal.TextPrimary };
+
+                FluentButton btnApply = new FluentButton { Text = "Apply Profile", Kind = ButtonKind.Primary, DialogResult = DialogResult.OK, Left = Draw.SI(216), Top = Draw.SI(136), Width = Draw.SI(130), Height = Draw.SI(34) };
+                FluentButton btnCancel = new FluentButton { Text = "Cancel", Kind = ButtonKind.Standard, DialogResult = DialogResult.Cancel, Left = Draw.SI(354), Top = Draw.SI(136), Width = Draw.SI(90), Height = Draw.SI(34) };
+                dlg.Controls.AddRange(new Control[] { lbl, cmb, chkDry, btnApply, btnCancel });
+                dlg.AcceptButton = btnApply;
+                dlg.CancelButton = btnCancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                SystemProfileKind kind = (SystemProfileKind)cmb.SelectedIndex;
+                SetDiagBusy(true, "Applying profile: " + kind + "...");
+                try
+                {
+                    ProfileApplyResult res = await SystemProfilesManager.ApplyProfileAsync(kind, chkDry.Checked);
+                    _diagStatus.Text = res.Summary;
+                    FluentMessageBox.Show(res.Summary + "\n\n" + string.Join("\n", res.Actions.Select(a => "• " + a)),
+                        "Optimizer Profiles", MessageBoxButtons.OK, res.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+                finally
+                {
+                    SetDiagBusy(false);
+                }
+            }
+        }
+
+        async Task RunDnsBenchmarkDialogAsync()
+        {
+            if (_diagBusyFlag) return;
+            SetDiagBusy(true, "Benchmarking Cloudflare, Google, Quad9, AdGuard & OpenDNS latency...");
+            try
+            {
+                DnsBenchmarkReport bench = await DnsBenchmarkHelper.RunBenchmarkAsync();
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("Real-Time Parallel DNS Benchmark Results:");
+                sb.AppendLine();
+                foreach (DnsBenchmarkEntry e in bench.Results)
+                {
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "  • {0} ({1}): {2}\n",
+                        e.Provider, e.PrimaryIpv4, e.Reachable ? (e.AvgLatencyMs + " ms avg (min " + e.MinLatencyMs + " ms)") : "UNREACHABLE");
+                }
+                if (bench.Fastest != null)
+                {
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "\nFastest: {0} ({1} ms). Apply this DNS with DNS-over-HTTPS (DoH) now?", bench.Fastest.Provider, bench.Fastest.AvgLatencyMs);
+                    _diagStatus.Text = string.Format(CultureInfo.InvariantCulture, "DNS Benchmark: Fastest is {0} ({1} ms).", bench.Fastest.Provider, bench.Fastest.AvgLatencyMs);
+                    if (FluentMessageBox.Show(sb.ToString(), "Optimizer DNS Benchmark", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    {
+                        FixOutcome o = DnsBenchmarkHelper.ApplyFastestDns(bench.Fastest, enableDoh: true);
+                        _diagStatus.Text = o.Summary;
+                        FluentMessageBox.Show(o.Summary, "Optimizer DNS Benchmark", MessageBoxButtons.OK, o.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                    }
+                }
+                else
+                {
+                    FluentMessageBox.Show(sb.ToString(), "Optimizer DNS Benchmark", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                SetDiagBusy(false);
+            }
+        }
+
+        void RunMaintenanceSchedulerDialog()
+        {
+            if (_diagBusyFlag) return;
+            MaintenanceScheduleStatus st = MaintenanceScheduler.GetStatus();
+            string msg = st.Scheduled
+                ? (st.Summary + "\n\nDo you want to REMOVE the scheduled weekly auto-repair task?")
+                : (st.Summary + "\n\nSchedule automated silent Definitive Auto-Repair every Sunday at 03:00?");
+            if (FluentMessageBox.Show(msg, "Optimizer Maintenance Scheduler", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            FixOutcome o = st.Scheduled
+                ? MaintenanceScheduler.RemoveMaintenanceSchedule()
+                : MaintenanceScheduler.ScheduleWeeklyMaintenance("SUN", "03:00");
+            _diagStatus.Text = o.Summary;
+            FluentMessageBox.Show(o.Summary, "Optimizer Maintenance Scheduler", MessageBoxButtons.OK, o.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
 
         void ExportDiagnosticsReport()
@@ -939,7 +1100,7 @@ namespace Optimizer {
 
             List<FaultFinding> filtered = seq.ToList();
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 42 parallel capability-gated probes across your OS and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 48 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
             _diagFaultList.SetItems(filtered, keepId);
             _diagCount.Text = string.Format(T("diagShowingCount", "{0} of {1} finding(s)"), filtered.Count, _diagAllFindings.Count);
@@ -973,6 +1134,9 @@ namespace Optimizer {
             _diagExportBtn.Enabled = idle && (_diagLastReport != null || _diagLastEssentials != null || _diagLastFleetReport != null);
             _diagFleetScanBtn.Enabled = idle;
             _diagEssentialsBtn.Enabled = idle;
+            _diagProfilesBtn.Enabled = idle;
+            _diagDnsBenchBtn.Enabled = idle;
+            _diagScheduleBtn.Enabled = idle;
             _diagRollbackBtn.Enabled = idle && RollbackManager.GetLatestRestorableSnapshot() != null;
             FaultFinding sel = _diagFaultList != null ? _diagFaultList.SelectedFinding : null;
             _diagFixSingleBtn.Enabled = idle && sel != null && sel.CanAutoFix;
@@ -1072,7 +1236,7 @@ namespace Optimizer {
             y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
 
             int bh = Draw.SI(34), bgap = Draw.SI(8);
-            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn };
+            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagProfilesBtn, _diagDnsBenchBtn, _diagScheduleBtn };
             int bx = pad;
             foreach (FluentButton b in buttons)
             {

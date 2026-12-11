@@ -338,6 +338,82 @@ namespace Optimizer {
             return JsonConvert.SerializeObject(report, Formatting.Indented);
         }
 
+        /// <summary>
+        /// Auto-discovers remote Optimizer / optimizer-uni HTTP agents across the local /24 IPv4 LAN subnet
+        /// by probing GET /api/health in parallel with bounded concurrency (32 workers, 350ms timeout).
+        /// </summary>
+        internal static async Task<List<string>> DiscoverLanAgentsAsync(int port = 8787, CancellationToken ct = default(CancellationToken))
+        {
+            ConcurrentBag<string> found = new ConcurrentBag<string>();
+            HashSet<string> candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            candidates.Add("127.0.0.1");
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                        nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation ua in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address == null || ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        byte[] bytes = ua.Address.GetAddressBytes();
+                        if (bytes.Length != 4) continue;
+                        if (bytes[0] == 169 && bytes[1] == 254) continue;
+                        string prefix = string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.", bytes[0], bytes[1], bytes[2]);
+                        for (int host = 1; host <= 254; host++) candidates.Add(prefix + host);
+                        break; // Scan primary LAN /24 to keep discovery fast (< 2s)
+                    }
+                    if (candidates.Count > 2) break;
+                }
+            }
+            catch { }
+
+            using (SemaphoreSlim gate = new SemaphoreSlim(32, 32))
+            {
+                List<Task> tasks = new List<Task>(candidates.Count);
+                foreach (string ip in candidates)
+                {
+                    string curIp = ip;
+                    tasks.Add(Task.Run(async () =>
+                    {
+                        await gate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            using (System.Net.Sockets.TcpClient tcp = new System.Net.Sockets.TcpClient())
+                            {
+                                Task conn = tcp.ConnectAsync(curIp, port);
+                                Task done = await Task.WhenAny(conn, Task.Delay(280, ct)).ConfigureAwait(false);
+                                if (done == conn && tcp.Connected)
+                                {
+                                    string url = string.Format(CultureInfo.InvariantCulture, "http://{0}:{1}", curIp, port);
+                                    try
+                                    {
+                                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url + "/api/health");
+                                        req.Method = "GET";
+                                        req.Timeout = 500;
+                                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                                        {
+                                            if ((int)resp.StatusCode == 200) found.Add(url);
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            gate.Release();
+                        }
+                    }, ct));
+                }
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+
+            return found.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
         internal static string FormatMarkdown(FleetReport report)
         {
             StringBuilder sb = new StringBuilder();

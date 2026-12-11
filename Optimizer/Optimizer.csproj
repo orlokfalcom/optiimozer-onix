@@ -262,6 +262,10 @@
     <Compile Include="Diagnostics\FaultDetectionEngine.cs" />
     <Compile Include="Diagnostics\FleetOrchestrator.cs" />
     <Compile Include="Diagnostics\EmbeddedDashboardServer.cs" />
+    <Compile Include="Diagnostics\MaintenanceScheduler.cs" />
+    <Compile Include="Diagnostics\SelfTestSuite.cs" />
+    <Compile Include="SystemProfilesManager.cs" />
+    <Compile Include="DnsBenchmarkHelper.cs" />
     <Compile Include="Platform\PlatformTypes.cs" />
     <Compile Include="Platform\WindowsPlatformAdapter.cs" />
     <Compile Include="Platform\PosixPlatformAdapter.cs" />

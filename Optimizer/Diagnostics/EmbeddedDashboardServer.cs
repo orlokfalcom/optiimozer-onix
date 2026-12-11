@@ -6,8 +6,11 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,16 +28,26 @@ namespace Optimizer {
             internal int Count;
         }
 
+        sealed class HealthHistoryPoint {
+            public string Timestamp { get; set; }
+            public int Score { get; set; }
+            public int Critical { get; set; }
+            public int Warning { get; set; }
+        }
+
         const int RateLimitMax = 60;
         const long RateLimitWindowMs = 10000;
 
         readonly ConcurrentDictionary<string, RateBucket> _rateBuckets = new ConcurrentDictionary<string, RateBucket>();
+        readonly List<HealthHistoryPoint> _healthHistory = new List<HealthHistoryPoint>();
         readonly object _sync = new object();
         TcpListener _listener;
         CancellationTokenSource _cts;
         Task _acceptLoop;
+        X509Certificate2 _tlsCert;
 
         internal bool IsRunning { get; private set; }
+        internal bool IsTlsEnabled { get { return _tlsCert != null; } }
         internal string BindHost { get; private set; }
         internal int Port { get; private set; }
         internal string ActiveToken { get; private set; }
@@ -43,7 +56,23 @@ namespace Optimizer {
             get
             {
                 string displayHost = string.Equals(BindHost, "0.0.0.0", StringComparison.Ordinal) ? "127.0.0.1" : (BindHost ?? "127.0.0.1");
-                return string.Format(CultureInfo.InvariantCulture, "http://{0}:{1}/", displayHost, Port);
+                return string.Format(CultureInfo.InvariantCulture, "{0}://{1}:{2}/", IsTlsEnabled ? "https" : "http", displayHost, Port);
+            }
+        }
+
+        void RecordHealthPoint(DiagnosticReport r)
+        {
+            if (r == null) return;
+            lock (_healthHistory)
+            {
+                _healthHistory.Add(new HealthHistoryPoint
+                {
+                    Timestamp = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                    Score = r.HealthScore,
+                    Critical = r.CriticalCount,
+                    Warning = r.WarningCount
+                });
+                while (_healthHistory.Count > 24) _healthHistory.RemoveAt(0);
             }
         }
 
@@ -67,13 +96,22 @@ namespace Optimizer {
             return diff == 0;
         }
 
-        internal void Start(string bindHost = "127.0.0.1", int port = 8787, string explicitToken = null, bool requireAuth = false)
+        internal void Start(string bindHost = "127.0.0.1", int port = 8787, string explicitToken = null, bool requireAuth = false, string tlsPfxPath = null, string tlsPassword = null)
         {
             lock (_sync)
             {
                 if (IsRunning) return;
                 BindHost = string.IsNullOrWhiteSpace(bindHost) ? "127.0.0.1" : bindHost.Trim();
                 Port = (port > 0 && port <= 65535) ? port : 8787;
+
+                if (!string.IsNullOrWhiteSpace(tlsPfxPath) && File.Exists(tlsPfxPath))
+                {
+                    _tlsCert = new X509Certificate2(tlsPfxPath, tlsPassword ?? string.Empty);
+                }
+                else
+                {
+                    _tlsCert = null;
+                }
 
                 bool allIfaces = string.Equals(BindHost, "0.0.0.0", StringComparison.Ordinal);
                 if (!string.IsNullOrWhiteSpace(explicitToken))
@@ -112,12 +150,14 @@ namespace Optimizer {
                 _listener = null;
                 try { _cts?.Dispose(); } catch { }
                 _cts = null;
+                try { _tlsCert?.Dispose(); } catch { }
+                _tlsCert = null;
             }
         }
 
-        internal void RunBlocking(string bindHost, int port, string explicitToken, bool requireAuth)
+        internal void RunBlocking(string bindHost, int port, string explicitToken, bool requireAuth, string tlsPfxPath = null, string tlsPassword = null)
         {
-            Start(bindHost, port, explicitToken, requireAuth);
+            Start(bindHost, port, explicitToken, requireAuth, tlsPfxPath, tlsPassword);
             Console.WriteLine("Optimizer Desktop Web Dashboard listening on " + DashboardUrl);
             if (!string.IsNullOrEmpty(ActiveToken))
             {
@@ -196,7 +236,15 @@ namespace Optimizer {
                     client.SendTimeout = 5000;
                     string clientIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address?.ToString() ?? "127.0.0.1";
 
-                    using (NetworkStream stream = client.GetStream())
+                    Stream stream = client.GetStream();
+                    SslStream sslStream = null;
+                    if (_tlsCert != null)
+                    {
+                        sslStream = new SslStream(stream, false);
+                        await sslStream.AuthenticateAsServerAsync(_tlsCert, false, SslProtocols.Tls12, false).ConfigureAwait(false);
+                        stream = sslStream;
+                    }
+                    using (stream)
                     {
                         byte[] buf = new byte[8192];
                         int totalRead = 0;
@@ -305,6 +353,59 @@ namespace Optimizer {
                             return;
                         }
 
+                        if (method == "GET" && path == "/api/apps/updates")
+                        {
+                            AppUpdatesReport up = await OsEssentialsAdvisor.CheckInstalledAppUpdatesAsync(ct).ConfigureAwait(false);
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(up));
+                            return;
+                        }
+
+                        if (method == "GET" && path == "/api/dns/benchmark")
+                        {
+                            DnsBenchmarkReport bench = await DnsBenchmarkHelper.RunBenchmarkAsync(ct).ConfigureAwait(false);
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(bench));
+                            return;
+                        }
+
+                        if (method == "GET" && path == "/api/cleanup/preview")
+                        {
+                            CleanHelper.DeepCleanupSummary clean = CleanHelper.PreviewDeepCleanup();
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(clean));
+                            return;
+                        }
+
+                        if (method == "GET" && path == "/api/fleet/discover")
+                        {
+                            List<string> lanNodes = await FleetOrchestrator.DiscoverLanAgentsAsync(Port, ct).ConfigureAwait(false);
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(new { discovered = lanNodes, count = lanNodes.Count }));
+                            return;
+                        }
+
+                        if (method == "GET" && path == "/api/history")
+                        {
+                            List<HealthHistoryPoint> snapshot;
+                            lock (_healthHistory) snapshot = _healthHistory.ToList();
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(new { history = snapshot }));
+                            return;
+                        }
+
+                        if (path.StartsWith("/api/profiles/apply", StringComparison.Ordinal))
+                        {
+                            if (!ValidateMutatingRequest(stream, method, headers)) return;
+                            string profName = "work";
+                            int pIdx = path.IndexOf("name=", StringComparison.OrdinalIgnoreCase);
+                            if (pIdx >= 0)
+                            {
+                                string tail = path.Substring(pIdx + 5);
+                                int amp = tail.IndexOf('&');
+                                profName = amp >= 0 ? tail.Substring(0, amp) : tail;
+                            }
+                            bool dry = path.IndexOf("dry=1", StringComparison.OrdinalIgnoreCase) >= 0;
+                            ProfileApplyResult pres = await SystemProfilesManager.ApplyProfileAsync(SystemProfilesManager.ParseProfile(profName), dry, ct).ConfigureAwait(false);
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(pres));
+                            return;
+                        }
+
                         if (method == "GET" && path.StartsWith("/api/essentials", StringComparison.Ordinal))
                         {
                             string targetOs = "auto";
@@ -336,6 +437,7 @@ namespace Optimizer {
                             bool fast = path.IndexOf("fast=1", StringComparison.OrdinalIgnoreCase) >= 0;
                             DiagnosticScanOptions opts = new DiagnosticScanOptions { FastMode = fast, MaxParallelism = 4 };
                             DiagnosticReport report = FaultDetectionEngine.ScanAll(null, ct, opts);
+                            RecordHealthPoint(report);
                             SendResponse(stream, 200, "OK", "application/json", SerializeDiagReport(report));
                             return;
                         }
@@ -479,7 +581,7 @@ namespace Optimizer {
             return false;
         }
 
-        static bool ValidateMutatingRequest(NetworkStream stream, string method, Dictionary<string, string> headers)
+        static bool ValidateMutatingRequest(Stream stream, string method, Dictionary<string, string> headers)
         {
             if (!string.Equals(method, "POST", StringComparison.Ordinal))
             {
@@ -537,7 +639,7 @@ namespace Optimizer {
             });
         }
 
-        static void SendResponse(NetworkStream stream, int status, string statusText, string contentType, string body)
+        static void SendResponse(Stream stream, int status, string statusText, string contentType, string body)
         {
             byte[] bodyBytes = Encoding.UTF8.GetBytes(body ?? string.Empty);
             string header = string.Format(CultureInfo.InvariantCulture,
@@ -584,9 +686,10 @@ namespace Optimizer {
             "</div>" +
             "<div class=\"card\">" +
             "<div style=\"margin-bottom:10px\"><input id=\"tok\" type=\"password\" placeholder=\"Auth Token (if --auth enabled)\"></div>" +
-            "<button id=\"b-scan\">Full Scan (42 Probes)</button>" +
+            "<button id=\"b-scan\">Full Scan (48 Probes)</button>" +
             "<button id=\"b-fast\" class=\"sec\">Fast Scan</button>" +
             "<button id=\"b-ess\" class=\"sec\">OS Essentials</button>" +
+            "<button id=\"b-dnsb\" class=\"sec\">DNS Benchmark</button>" +
             "<button id=\"b-dry\" class=\"sec\">Simulate Auto-Fix</button>" +
             "<button id=\"b-fix\">Auto-Fix Safe</button>" +
             "<button id=\"b-def\">Definitive Full Repair</button>" +
@@ -594,6 +697,7 @@ namespace Optimizer {
             "<button id=\"b-rb\" class=\"sec\">Rollback Checkpoints</button>" +
             "<div id=\"status\" style=\"margin-top:8px;color:#a0a0b4\">Ready.</div>" +
             "</div>" +
+            "<div class=\"card\"><h3>Health Score Trend</h3><div id=\"trend\"></div></div>" +
             "<div class=\"card\"><h3>Findings</h3><div id=\"findings\"></div></div>" +
             "<div class=\"card\"><h3>OS Essential Apps & Readiness</h3><div id=\"essentials\"></div></div>" +
             "<div class=\"card\"><h3>Probe Telemetry</h3><div id=\"probes\"></div></div>" +
@@ -626,9 +730,18 @@ namespace Optimizer {
             "box.appendChild(el('div','row','OS: '+e.PlatformFamily+' ('+e.PackageManager+') — Readiness: '+e.ReadinessScore+'% ('+e.InstalledCount+'/'+e.TotalEssentials+' installed)'));" +
             "(e.Apps||[]).forEach(a=>{const row=el('div','row');row.appendChild(el('span','pill '+(a.Installed?'Fixed':'Warning'),a.Installed?'INSTALLED':'MISSING'));" +
             "row.appendChild(el('strong','',a.Name+' ['+a.Category+']'));row.appendChild(el('div','',a.WhyNeeded+(a.Installed?'':' -> '+a.InstallCommand)));box.appendChild(row);});}" +
+            "function renderTrend(pts){const box=document.getElementById('trend');box.replaceChildren();" +
+            "if(!pts||pts.length===0){box.appendChild(el('div','row','Run scans to plot health score trend.'));return;}" +
+            "const ns='http://www.w3.org/2000/svg';const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 600 90');svg.setAttribute('style','width:100%;height:90px;background:#16161d;border-radius:6px');" +
+            "const poly=document.createElementNS(ns,'polyline');poly.setAttribute('fill','none');poly.setAttribute('stroke','#8b5cf6');poly.setAttribute('stroke-width','3');" +
+            "const coords=pts.map((p,i)=>{const x=pts.length===1?300:(20+i*(560/(pts.length-1)));const y=80-(Math.max(0,Math.min(100,p.Score))*0.7);return x.toFixed(1)+','+y.toFixed(1);}).join(' ');" +
+            "poly.setAttribute('points',coords);svg.appendChild(poly);box.appendChild(svg);}" +
             "async function api(url,method,extra){document.getElementById('status').textContent='Running '+url+'...';" +
             "const res=await fetch(url,{method:method||'GET',headers:hdrs(method==='POST',extra)});const j=await res.json();" +
-            "if(j.healthScore!==undefined)renderReport(j);" +
+            "if(j.healthScore!==undefined){renderReport(j);api('/api/history','GET');}" +
+            "if(j.history!==undefined)renderTrend(j.history);" +
+            "if(j.Results!==undefined){const box=document.getElementById('findings');box.replaceChildren();" +
+            "j.Results.forEach(d=>box.appendChild(el('div','row',d.Provider+' ('+d.PrimaryIpv4+') — '+(d.Reachable?(d.AvgLatencyMs+' ms avg'):'UNREACHABLE'))));}" +
             "if(j.Apps!==undefined)renderEssentials(j);" +
             "if(j.nodes!==undefined)renderFleet(j);" +
             "if(j.checkpoints){const rl=document.getElementById('rollbacks');rl.replaceChildren();" +
@@ -638,6 +751,7 @@ namespace Optimizer {
             "document.getElementById('b-scan').onclick=()=>api('/api/diagnose','GET');" +
             "document.getElementById('b-fast').onclick=()=>api('/api/diagnose?fast=1','GET');" +
             "document.getElementById('b-ess').onclick=()=>api('/api/essentials','GET');" +
+            "document.getElementById('b-dnsb').onclick=()=>api('/api/dns/benchmark','GET');" +
             "document.getElementById('b-dry').onclick=()=>api('/api/autofix?dry=1','POST');" +
             "document.getElementById('b-fix').onclick=()=>api('/api/autofix','POST');" +
             "document.getElementById('b-def').onclick=()=>api('/api/repair/definitive','POST');" +

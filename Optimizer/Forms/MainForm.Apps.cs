@@ -18,7 +18,7 @@ namespace Optimizer {
         LinkLabel[] _appsCatToggles;
         TextBox _appsSearch;
         FluentLabel _appsSelected, _appsNoMatch, _appsError;
-        FluentButton _appsAutoDetectBtn;
+        FluentButton _appsAutoDetectBtn, _appsUpdatesBtn;
         LinkLabel _appsClear, _appsOnlyNeeded;
         HashSet<string> _appsAutoDetectedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool _appsFilterNeededOnly, _appsAutoDetecting;
@@ -79,6 +79,15 @@ namespace Optimizer {
             };
             _appsAutoDetectBtn.Click += async (s, e) => await RunAppsAutoDetectAsync();
             appsTab.Controls.Add(_appsAutoDetectBtn);
+
+            _appsUpdatesBtn = new FluentButton
+            {
+                Kind = ButtonKind.Standard,
+                Font = Typography.Get(9.5f, Typography.Weight.Regular),
+                Text = T("appsCheckUpdates", "Check Updates")
+            };
+            _appsUpdatesBtn.Click += async (s, e) => await RunCheckInstalledUpdatesAsync();
+            appsTab.Controls.Add(_appsUpdatesBtn);
 
             _appsSearch = new TextBox { Font = Typography.Get(10f, Typography.Weight.Regular) };
             appsTab.Controls.Add(_appsSearch);
@@ -150,6 +159,7 @@ namespace Optimizer {
                     ? T("appsAutoDetecting", "Detecting...")
                     : T("appsAutoDetect", "Auto-Detect Needed");
             }
+            if (_appsUpdatesBtn != null) _appsUpdatesBtn.Text = T("appsCheckUpdates", "Check Updates");
             _appsClear.Text = T("appsClearSelection", "Clear selection");
             _appsNoMatch.Text = T("appsNoMatch", "No apps match your search.");
             if (_modernTips != null)
@@ -178,6 +188,7 @@ namespace Optimizer {
             foreach (AppCard card in AllAppTiles()) card.Enabled = enabled;
             if (_appsClear != null) _appsClear.Enabled = enabled;
             if (_appsAutoDetectBtn != null) _appsAutoDetectBtn.Enabled = enabled;
+            if (_appsUpdatesBtn != null) _appsUpdatesBtn.Enabled = enabled;
             if (_appsOnlyNeeded != null) _appsOnlyNeeded.Enabled = enabled;
 
             if (_appsCatToggles != null)
@@ -330,6 +341,51 @@ namespace Optimizer {
             }
         }
 
+        async Task RunCheckInstalledUpdatesAsync()
+        {
+            if (_appsAutoDetecting) return;
+            _appsAutoDetecting = true;
+            if (_appsUpdatesBtn != null) _appsUpdatesBtn.Enabled = false;
+            txtDownloadStatus.Text = T("appsCheckingUpdates", "Checking all installed applications for updates via winget...");
+            try
+            {
+                AppUpdatesReport rep = await OsEssentialsAdvisor.CheckInstalledAppUpdatesAsync();
+                txtDownloadStatus.Text = rep.Summary;
+                if (rep.AvailableUpdatesCount == 0)
+                {
+                    FluentMessageBox.Show(rep.Summary, "Optimizer App Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine(rep.Summary);
+                sb.AppendLine();
+                foreach (InstalledAppUpdate u in rep.Updates.Take(15))
+                {
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "  • {0} ({1} -> {2})\n", u.Name, u.CurrentVersion, u.AvailableVersion);
+                }
+                if (rep.Updates.Count > 15) sb.AppendFormat(CultureInfo.InvariantCulture, "  ...and {0} more.\n", rep.Updates.Count - 15);
+                sb.Append("\nUpgrade all outdated apps automatically via winget now?");
+
+                if (FluentMessageBox.Show(sb.ToString(), "Optimizer App Updates", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    txtDownloadStatus.Text = "Upgrading installed apps via winget...";
+                    FixOutcome o = await OsEssentialsAdvisor.UpgradeAllAppsAsync();
+                    txtDownloadStatus.Text = o.Summary;
+                    FluentMessageBox.Show(o.Summary, "Optimizer App Updates", MessageBoxButtons.OK, o.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+            }
+            catch (Exception ex)
+            {
+                txtDownloadStatus.Text = "Update check error: " + ex.Message;
+            }
+            finally
+            {
+                _appsAutoDetecting = false;
+                if (_appsUpdatesBtn != null) _appsUpdatesBtn.Enabled = true;
+            }
+        }
+
         void OnAppsFeedPopulated()
         {
             if (_appsHost == null) return;
@@ -426,13 +482,21 @@ namespace Optimizer {
 
                 int rb = ButtonWidth(btnGetFeed, Draw.SI(110));
                 int adb = _appsAutoDetectBtn != null ? ButtonWidth(_appsAutoDetectBtn, Draw.SI(150)) : 0;
-                int rightBtnsW = rb + (adb > 0 ? adb + Draw.SI(8) : 0);
+                int upb = _appsUpdatesBtn != null ? ButtonWidth(_appsUpdatesBtn, Draw.SI(125)) : 0;
+                int rightBtnsW = rb + (adb > 0 ? adb + Draw.SI(8) : 0) + (upb > 0 ? upb + Draw.SI(8) : 0);
                 Size ts = appsTitle.GetPreferredSize(Size.Empty);
                 Place(appsTitle, margin - Draw.SI(4), y + (bh - ts.Height) / 2, Math.Max(Draw.SI(80), Math.Min(ts.Width, innerW - rightBtnsW - gap)), ts.Height);
-                Place(btnGetFeed, area.Width - margin - rb, y, rb, bh);
+                int rx = area.Width - margin;
+                Place(btnGetFeed, rx - rb, y, rb, bh);
+                rx -= rb + Draw.SI(8);
+                if (_appsUpdatesBtn != null)
+                {
+                    Place(_appsUpdatesBtn, rx - upb, y, upb, bh);
+                    rx -= upb + Draw.SI(8);
+                }
                 if (_appsAutoDetectBtn != null)
                 {
-                    Place(_appsAutoDetectBtn, area.Width - margin - rb - Draw.SI(8) - adb, y, adb, bh);
+                    Place(_appsAutoDetectBtn, rx - adb, y, adb, bh);
                 }
                 y += bh + Draw.SI(10);
 

@@ -60,7 +60,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
-      - name: Build Debug & Release
+      - name: Build Debug & Release + SelfTest
         run: |
           msbuild Optimizer.sln /p:Configuration=Debug /m /v:minimal
           msbuild Optimizer.sln /p:Configuration=Release /m /v:minimal
+          bin\release\Optimizer.exe --selftest

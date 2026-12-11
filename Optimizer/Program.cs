@@ -13,7 +13,7 @@ namespace Optimizer {
         /// <summary>
         /// Version properties. Do NOT leave them empty
         /// </summary>
-        internal readonly static float Major = 18;
+        internal readonly static float Major = 19;
         internal readonly static float Minor = 0;
         internal readonly static bool EXPERIMENTAL_BUILD = false;
 
@@ -217,13 +217,81 @@ namespace Optimizer {
                     string host = ParseStringSwitch(switches, "host", "127.0.0.1");
                     int port = ParseIntSwitch(switches, "port", 8787);
                     string token = ParseStringSwitch(switches, "token", null);
+                    string tlsCert = ParseStringSwitch(switches, "tls-cert", null);
+                    string tlsPass = ParseStringSwitch(switches, "tls-pass", null);
                     bool requireAuth = !string.IsNullOrEmpty(token)
                         || switches.Any(s => string.Equals(s.Trim(), "--auth", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Trim(), "/auth", StringComparison.OrdinalIgnoreCase));
                     using (EmbeddedDashboardServer srv = new EmbeddedDashboardServer())
                     {
-                        srv.RunBlocking(host, port, token, requireAuth);
+                        srv.RunBlocking(host, port, token, requireAuth, tlsCert, tlsPass);
                     }
                     Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/selftest" || arg == "--selftest")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    SelfTestReport st = SelfTestSuite.RunAll();
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(st, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(st.Failed == 0 ? 0 : 1);
+                    return;
+                }
+
+                if (arg == "/dns-benchmark" || arg == "--dns-benchmark")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    DnsBenchmarkReport bench = DnsBenchmarkHelper.RunBenchmarkAsync().GetAwaiter().GetResult();
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(bench, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg.StartsWith("/profile=", StringComparison.OrdinalIgnoreCase) || arg.StartsWith("--profile=", StringComparison.OrdinalIgnoreCase))
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    int eq = rawFirst.IndexOf('=');
+                    string prof = rawFirst.Substring(eq + 1).Trim('"');
+                    ProfileApplyResult pr = SystemProfilesManager.ApplyProfile(SystemProfilesManager.ParseProfile(prof), scanOpts.DryRun);
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(pr, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(pr.Succeeded ? 0 : 1);
+                    return;
+                }
+
+                if (arg == "/discover-fleet" || arg == "--discover-fleet")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    int port = ParseIntSwitch(switches, "port", 8787);
+                    var found = FleetOrchestrator.DiscoverLanAgentsAsync(port).GetAwaiter().GetResult();
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(new { port = port, discovered = found, count = found.Count }, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/check-updates" || arg == "--check-updates")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    AppUpdatesReport up = OsEssentialsAdvisor.CheckInstalledAppUpdatesAsync().GetAwaiter().GetResult();
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(up, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(0);
+                    return;
+                }
+
+                if (arg == "/schedule-maintenance" || arg == "--schedule-maintenance")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    bool remove = switches.Any(s => string.Equals(s.Trim(), "--remove", StringComparison.OrdinalIgnoreCase));
+                    FixOutcome o = remove
+                        ? MaintenanceScheduler.RemoveMaintenanceSchedule()
+                        : MaintenanceScheduler.ScheduleWeeklyMaintenance("SUN", "03:00", scanOpts.DryRun);
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(o, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(o.Succeeded ? 0 : 1);
                     return;
                 }
 

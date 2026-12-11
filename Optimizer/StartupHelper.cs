@@ -202,5 +202,82 @@ namespace Optimizer {
 
             return startupItems;
         }
+
+        public sealed class ExtendedStartupEntry {
+            public string Source { get; set; } // "ScheduledTask" or "ShellExtension"
+            public string Name { get; set; }
+            public string Details { get; set; }
+            public string Status { get; set; }
+        }
+
+        /// <summary>
+        /// Audits non-Microsoft Scheduled Tasks and third-party Explorer Shell Extensions
+        /// that impact boot time and desktop responsiveness.
+        /// </summary>
+        internal static List<ExtendedStartupEntry> GetExtendedStartupAudit()
+        {
+            List<ExtendedStartupEntry> list = new List<ExtendedStartupEntry>();
+            if (!PlatformManager.IsWindows) return list;
+
+            try
+            {
+                CommandResult cr = Utilities.RunCommandWithOutput("schtasks /Query /FO CSV /NH", 10000);
+                if (!cr.TimedOut && cr.Succeeded && !string.IsNullOrWhiteSpace(cr.StdOut))
+                {
+                    foreach (string rawLine in cr.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string line = rawLine.Trim();
+                        if (line.Length < 4 || line.IndexOf("\\Microsoft\\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        string[] cols = line.Split(new[] { "\",\"" }, StringSplitOptions.None);
+                        if (cols.Length >= 3)
+                        {
+                            string name = cols[0].Trim('"');
+                            string nextRun = cols[1].Trim('"');
+                            string status = cols[2].Trim('"');
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                list.Add(new ExtendedStartupEntry
+                                {
+                                    Source = "ScheduledTask",
+                                    Name = name,
+                                    Details = "Next run: " + nextRun,
+                                    Status = status
+                                });
+                            }
+                        }
+                        if (list.Count >= 40) break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                const string approvedKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(approvedKey, false))
+                {
+                    if (rk != null)
+                    {
+                        foreach (string clsid in rk.GetValueNames())
+                        {
+                            string desc = rk.GetValue(clsid) as string ?? string.Empty;
+                            if (string.IsNullOrWhiteSpace(desc) || desc.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || desc.IndexOf("Windows", StringComparison.OrdinalIgnoreCase) >= 0)
+                                continue;
+                            list.Add(new ExtendedStartupEntry
+                            {
+                                Source = "ShellExtension",
+                                Name = desc,
+                                Details = clsid,
+                                Status = "Approved"
+                            });
+                            if (list.Count >= 80) break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return list;
+        }
     }
 }
