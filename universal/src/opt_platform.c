@@ -68,15 +68,15 @@ static int posix_cmd_exists(const char *cmd)
 {
     const char *path_env = getenv("PATH");
     char copy[2048];
-    char *tok;
+    char *tok, *save = NULL;
     if (!path_env || !cmd || !opt_is_safe_ident(cmd)) return 0;
     opt_str_copy(copy, sizeof(copy), path_env);
-    tok = strtok(copy, ":");
+    tok = opt_strtok_r(copy, ":", &save);
     while (tok) {
         char full[512];
         snprintf(full, sizeof(full), "%s/%s", tok, cmd);
         if (access(full, X_OK) == 0) return 1;
-        tok = strtok(NULL, ":");
+        tok = opt_strtok_r(NULL, ":", &save);
     }
     return 0;
 }

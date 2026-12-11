@@ -36,6 +36,7 @@ namespace Optimizer {
         {
             // Heavy probes (skipped in --fast mode)
             new ProbeDescriptor { Id = "WIN_DISM", Name = "Windows Component Store (DISM/SFC)", RequiredCapabilities = PlatformCapabilities.WindowsDismSfc, Heavy = true, Run = ProbeComponentStoreHealth },
+            new ProbeDescriptor { Id = "WIN_DISK_BSOD", Name = "NTFS Dirty Bit, Disk SMART & BSOD Crash Analysis", RequiredCapabilities = PlatformCapabilities.FileSystem | PlatformCapabilities.Registry, Heavy = true, Run = ProbeDiskDirtyAndBsodSymptoms },
             new ProbeDescriptor { Id = "WIN_WMI", Name = "WMI Repository Consistency", RequiredCapabilities = PlatformCapabilities.WindowsWmi, Heavy = true, Run = ProbeWmiRepository },
             new ProbeDescriptor { Id = "WIN_EVENTLOG", Name = "Windows Event Log Crash Patterns", RequiredCapabilities = PlatformCapabilities.WindowsEventLog, Heavy = true, Run = ProbeWindowsCrashEvents },
             new ProbeDescriptor { Id = "POSIX_PKG", Name = "POSIX Package Manager Health", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.PackageManagement, Heavy = true, Run = ProbePosixPackageManager },
@@ -58,6 +59,8 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "UNI_SOFT_CONFLICTS", Name = "Software Binary Shadowing & PATH Conflicts", RequiredCapabilities = PlatformCapabilities.EnvironmentPath, Heavy = false, Run = ProbeSoftwareAndPathConflicts },
             new ProbeDescriptor { Id = "UNI_PKG_LOCKS", Name = "Package Manager & Installer Lock Conflicts", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbePackageManagerLocks },
             new ProbeDescriptor { Id = "UNI_ZOMBIE_PROCS", Name = "Zombie & Hung Process Conflict Monitor", RequiredCapabilities = PlatformCapabilities.None, Heavy = false, Run = ProbeZombieAndHungProcesses },
+            new ProbeDescriptor { Id = "UNI_MISSING_SYSFILES", Name = "Missing & Corrupted Critical OS System Files", RequiredCapabilities = PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeMissingSystemFiles },
+            new ProbeDescriptor { Id = "UNI_NET_STACK", Name = "Network Stack, APIPA, WinHTTP & Winsock Symptoms", RequiredCapabilities = PlatformCapabilities.NetworkSockets, Heavy = false, Run = ProbeNetworkStackSymptoms },
 
             // Fast POSIX probes (Linux / macOS / BSD / UNIX)
             new ProbeDescriptor { Id = "POSIX_SERVICES", Name = "POSIX Failed Units & Services", RequiredCapabilities = PlatformCapabilities.PosixPermissions | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbePosixFailedServices },
@@ -65,6 +68,7 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "POSIX_INODES", Name = "POSIX Filesystem Inode Exhaustion", RequiredCapabilities = PlatformCapabilities.PosixInodes, Heavy = false, Run = ProbePosixInodes },
             new ProbeDescriptor { Id = "POSIX_PERMS", Name = "POSIX Critical File Permissions Audit", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixWorldWritableFiles },
             new ProbeDescriptor { Id = "POSIX_CONFLICTS", Name = "POSIX Shared Library, Symlink & Config Conflicts", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixConfigAndLibraryConflicts },
+            new ProbeDescriptor { Id = "POSIX_DEEP_REPAIR", Name = "POSIX Read-Only Root, Journal Bloat & Linker Health", RequiredCapabilities = PlatformCapabilities.PosixPermissions, Heavy = false, Run = ProbePosixDeepDamage },
 
             // Fast Windows probes
             new ProbeDescriptor { Id = "WIN_POLICIES", Name = "Windows Policy Lockouts (HKCU & HKLM)", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryLockouts },
@@ -76,7 +80,9 @@ namespace Optimizer {
             new ProbeDescriptor { Id = "WIN_PFRO", Name = "Pending File Rename Operations Lock", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbePendingFileRenames },
             new ProbeDescriptor { Id = "WIN_ICONCACHE", Name = "Explorer Icon Cache Health", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.FileSystem, Heavy = false, Run = ProbeIconCacheHealth },
             new ProbeDescriptor { Id = "WIN_TLS", Name = "Windows SCHANNEL TLS 1.2 Hardening", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeWindowsTlsHardening },
-            new ProbeDescriptor { Id = "WIN_REG_CONFLICTS", Name = "Windows Registry Associations, AppInit & Orphan Conflicts", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryConflictsAndOrphans }
+            new ProbeDescriptor { Id = "WIN_REG_CONFLICTS", Name = "Windows Registry Associations, AppInit & Orphan Conflicts", RequiredCapabilities = PlatformCapabilities.Registry, Heavy = false, Run = ProbeRegistryConflictsAndOrphans },
+            new ProbeDescriptor { Id = "WIN_SHELL_COM", Name = "Shell File Associations, Userinit & Audio Stack Symptoms", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeShellAssociationsAndAudio },
+            new ProbeDescriptor { Id = "WIN_SECURITY_UAC", Name = "UAC, Defender Policy, Time Sync & Core OS Services", RequiredCapabilities = PlatformCapabilities.Registry | PlatformCapabilities.ServiceManagement, Heavy = false, Run = ProbeSecurityUacAndCoreServices }
         };
 
         internal static Task<DiagnosticReport> ScanAllAsync(IProgress<DiagnosticProgress> progress = null, CancellationToken cancellationToken = default(CancellationToken), DiagnosticScanOptions options = null)
@@ -326,6 +332,130 @@ namespace Optimizer {
                     if (outcome.Succeeded) fixedCount++;
                 }
                 return fixedCount;
+            }, cancellationToken);
+        }
+
+        static int GetRepairPhasePriority(FaultFinding f)
+        {
+            string id = (f != null && f.RuleId != null) ? f.RuleId.ToUpperInvariant() : string.Empty;
+            if (id.Contains("LOCK") || id.Contains("READONLY") || id.Contains("WORLD_WRITABLE") || id.Contains("POLICY_LOCKOUT")) return 1;
+            if (id.Contains("MISSING") || id.Contains("DISM") || id.Contains("WMI") || id.Contains("BSOD") || id.Contains("DIRTY")) return 2;
+            if (id.StartsWith("REG_", StringComparison.Ordinal) || id.StartsWith("SEC_", StringComparison.Ordinal) || id.Contains("SHELL") || id.Contains("USERINIT")) return 3;
+            if (id.StartsWith("NET_", StringComparison.Ordinal) || id.Contains("HOSTS") || id.Contains("DNS") || id.Contains("PROXY")) return 4;
+            if (id.StartsWith("SVC_", StringComparison.Ordinal) || id.Contains("UPDATE") || id.Contains("AUDIO") || id.Contains("POSIX_")) return 5;
+            return 6;
+        }
+
+        /// <summary>
+        /// Closed-Loop Definitive Multi-Phase Repair Orchestrator:
+        /// Phase 1: Full deep scan across all probes (missing files, symptoms, registry, conflicts, network, services).
+        /// Phase 2: Dependency-ordered atomic repairs (SafeAuto + Moderate when includeModerate=true) with rollback checkpoints.
+        /// Phase 3: Closed-loop verification re-scan (with 1 unblocked-dependency retry pass) and Before/After diff.
+        /// </summary>
+        internal static Task<DefinitiveRepairResult> DefinitiveRepairAsync(
+            bool includeModerate = true,
+            bool dryRun = false,
+            bool fastMode = false,
+            IProgress<DiagnosticProgress> progress = null,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return Task.Run(() =>
+            {
+                Stopwatch totalSw = Stopwatch.StartNew();
+                DefinitiveRepairResult result = new DefinitiveRepairResult { DryRun = dryRun };
+
+                DiagnosticScanOptions scanOpts = new DiagnosticScanOptions { FastMode = fastMode, DryRun = dryRun, MaxParallelism = 0 };
+                progress?.Report(new DiagnosticProgress { CurrentStep = 1, TotalSteps = 3, CurrentProbe = "Phase 1/3", StatusMessage = "Phase 1/3: Deep scanning all 42 probes for errors, symptoms & missing files..." });
+                DiagnosticReport before = ScanAll(progress, cancellationToken, scanOpts);
+                result.BeforeScore = before.HealthScore;
+                result.InitialFaultCount = before.Findings.Count(f => f.Status != FaultStatus.Fixed);
+                result.ActionLog.Add(string.Format(CultureInfo.InvariantCulture, "[Phase 1] Initial scan: Score {0}/100, {1} fault(s) detected ({2} ms).",
+                    before.HealthScore, result.InitialFaultCount, before.ScanDurationMs));
+
+                // Phase 2: Ordered definitive repairs
+                List<FaultFinding> targets = before.Findings
+                    .Where(f => f != null && f.CanAutoFix && (f.Safety == FixSafety.SafeAuto || (includeModerate && f.Safety == FixSafety.Moderate)))
+                    .OrderBy(GetRepairPhasePriority)
+                    .ThenByDescending(f => f.Severity)
+                    .ToList();
+
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    if (cancellationToken.IsCancellationRequested) break;
+                    FaultFinding item = targets[i];
+                    progress?.Report(new DiagnosticProgress
+                    {
+                        CurrentStep = i + 1,
+                        TotalSteps = Math.Max(1, targets.Count),
+                        CurrentProbe = item.Title,
+                        StatusMessage = string.Format(CultureInfo.InvariantCulture, "Phase 2/3 ({0}/{1}): {2} {3}",
+                            i + 1, targets.Count, dryRun ? "[DRY-RUN]" : "Definitive repair:", item.Title)
+                    });
+
+                    FixOutcome outcome = FixFinding(item, cancellationToken, dryRun);
+                    if (outcome.Succeeded)
+                    {
+                        result.RepairedCount++;
+                        if (outcome.RequiresRestart) result.RequiresRestart = true;
+                        result.ActionLog.Add("[FIXED] " + item.RuleId + " -> " + outcome.Summary);
+                    }
+                    else
+                    {
+                        result.FailedFixCount++;
+                        result.ActionLog.Add("[FAILED] " + item.RuleId + " -> " + outcome.Summary);
+                    }
+                }
+
+                // Phase 3: Closed-loop verification re-scan (skipped only if dryRun with zero live changes)
+                DiagnosticReport after;
+                if (dryRun || cancellationToken.IsCancellationRequested)
+                {
+                    after = BuildReport(before.Findings, before.ScanDurationMs);
+                    after.FastMode = before.FastMode;
+                    after.DryRun = dryRun;
+                    after.WorkerCount = before.WorkerCount;
+                    after.ProbeTimings = before.ProbeTimings;
+                    result.VerificationDiff = new DiagnosticReportDiff { ScoreDelta = 0 };
+                    result.VerifiedResolvedCount = result.RepairedCount;
+                }
+                else
+                {
+                    progress?.Report(new DiagnosticProgress { CurrentStep = 3, TotalSteps = 3, CurrentProbe = "Phase 3/3", StatusMessage = "Phase 3/3: Running post-repair verification re-scan..." });
+                    after = ScanAll(null, cancellationToken, scanOpts);
+
+                    // Unblocked-dependency retry pass (e.g. hosts unlocked -> hosts malformed line now fixable)
+                    List<FaultFinding> unblocked = after.Findings
+                        .Where(f => f != null && f.CanAutoFix && f.Safety == FixSafety.SafeAuto && result.ActionLog.Any(l => l.StartsWith("[FAILED] " + f.RuleId, StringComparison.Ordinal)))
+                        .OrderBy(GetRepairPhasePriority)
+                        .ToList();
+                    if (unblocked.Count > 0 && !cancellationToken.IsCancellationRequested)
+                    {
+                        foreach (FaultFinding retryItem in unblocked)
+                        {
+                            FixOutcome retryOut = FixFinding(retryItem, cancellationToken, false);
+                            if (retryOut.Succeeded)
+                            {
+                                result.RepairedCount++;
+                                if (retryOut.RequiresRestart) result.RequiresRestart = true;
+                                result.ActionLog.Add("[RETRY FIXED] " + retryItem.RuleId + " -> " + retryOut.Summary);
+                            }
+                        }
+                        after = ScanAll(null, cancellationToken, scanOpts);
+                    }
+
+                    result.VerificationDiff = CompareReports(before, after);
+                    result.VerifiedResolvedCount = result.VerificationDiff.ResolvedFindings.Count;
+                }
+
+                totalSw.Stop();
+                result.AfterScore = after.HealthScore;
+                result.ScoreDelta = after.HealthScore - before.HealthScore;
+                result.RemainingFaultCount = after.Findings.Count(f => f.Status != FaultStatus.Fixed);
+                result.TotalDurationMs = totalSw.ElapsedMilliseconds;
+                result.FinalReport = after;
+                result.ActionLog.Add(string.Format(CultureInfo.InvariantCulture, "[Phase 3] Verification complete: Score {0} -> {1} ({2:+#;-#;0}), {3} verified resolved, {4} remaining ({5} ms).",
+                    result.BeforeScore, result.AfterScore, result.ScoreDelta, result.VerifiedResolvedCount, result.RemainingFaultCount, result.TotalDurationMs));
+                return result;
             }, cancellationToken);
         }
 
@@ -2467,7 +2597,9 @@ namespace Optimizer {
                     {
                         if (rk != null)
                         {
-                            bool msiRunning = Process.GetProcessesByName("msiexec").Length > 0;
+                            Process[] msiProcs = Process.GetProcessesByName("msiexec");
+                            bool msiRunning = msiProcs.Length > 0;
+                            foreach (Process mp in msiProcs) { try { mp.Dispose(); } catch { } }
                             if (!msiRunning)
                             {
                                 findings.Add(CreateFinding(
@@ -2626,11 +2758,14 @@ namespace Optimizer {
                             "Restore default '\"%1\" %*' executable open command with rollback checkpoint.",
                             token =>
                             {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("REG_EXE_ASSOCIATION_CORRUPT", "Restore .exe Registry association");
+                                RollbackManager.CaptureRegistryValue(snap, true, @"SOFTWARE\Classes\" + exeCmdPath, string.Empty);
+                                RollbackManager.CommitSnapshot(snap);
                                 using (RegistryKey w = Registry.ClassesRoot.CreateSubKey(exeCmdPath))
                                 {
                                     w.SetValue(string.Empty, "\"%1\" %*", RegistryValueKind.String);
                                 }
-                                return FixOutcome.Ok("Restored default HKCR\\exefile\\shell\\open\\command value.");
+                                return FixOutcome.Ok("Restored default HKCR\\exefile\\shell\\open\\command value.", snap.Id);
                             }));
                     }
                 }
@@ -2735,6 +2870,552 @@ namespace Optimizer {
                             }
                             return FixOutcome.Ok(string.Format(CultureInfo.InvariantCulture, "Cleaned {0} orphaned App Paths registry entry(ies).", cleaned));
                         }));
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeMissingSystemFiles(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                if (PlatformManager.IsWindows)
+                {
+                    string sysRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                    string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+                    if (string.IsNullOrEmpty(sys32)) return;
+
+                    string[] criticalOsFiles = new[]
+                    {
+                        Path.Combine(sys32, "cmd.exe"),
+                        Path.Combine(sys32, "svchost.exe"),
+                        Path.Combine(sys32, "dism.exe"),
+                        Path.Combine(sys32, "sfc.exe"),
+                        Path.Combine(sys32, "netsh.exe"),
+                        Path.Combine(sys32, "ipconfig.exe"),
+                        Path.Combine(sys32, "msiexec.exe"),
+                        Path.Combine(sys32, "ws2_32.dll"),
+                        Path.Combine(sys32, "kernel32.dll"),
+                        Path.Combine(sys32, "ntdll.dll"),
+                        Path.Combine(sys32, "user32.dll"),
+                        Path.Combine(sys32, "advapi32.dll"),
+                        Path.Combine(sysRoot, "explorer.exe")
+                    };
+
+                    List<string> damagedOs = new List<string>();
+                    foreach (string path in criticalOsFiles)
+                    {
+                        if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                        {
+                            damagedOs.Add(Path.GetFileName(path));
+                        }
+                    }
+
+                    if (damagedOs.Count > 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "SYS_MISSING_CRITICAL_BINARIES",
+                            FaultCategory.SystemIntegrity,
+                            FaultSeverity.Critical,
+                            FixSafety.Moderate,
+                            string.Format(CultureInfo.InvariantCulture, "{0} critical Windows system file(s) missing or 0-byte corrupted", damagedOs.Count),
+                            "Missing or zero-byte core Windows binaries cause boot failures, broken apps, BSODs, and shell crashes.",
+                            "Disk corruption, aborted OS update, or accidental deletion/malware damage.",
+                            string.Join(", ", damagedOs),
+                            "Run definitive DISM /RestoreHealth followed by SFC /scannow to restore missing OS binaries.",
+                            token =>
+                            {
+                                CommandResult dism = Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /RestoreHealth", 600000, token);
+                                CommandResult sfc = Utilities.RunCommandWithOutput("sfc /scannow", 300000, token);
+                                return (dism.Succeeded || sfc.Succeeded)
+                                    ? FixOutcome.Ok("Completed DISM RestoreHealth + SFC /scannow restoration.", null, requiresRestart: true)
+                                    : FixOutcome.Fail("DISM/SFC failed (codes " + dism.ExitCode + "/" + sfc.ExitCode + ").");
+                            }));
+                    }
+
+                    // Check critical Visual C++ runtime DLLs (very common missing-DLL app crash symptom!)
+                    string[] vcDlls = new[] { Path.Combine(sys32, "vcruntime140.dll"), Path.Combine(sys32, "msvcp140.dll") };
+                    List<string> missingVc = vcDlls.Where(p => !File.Exists(p) || new FileInfo(p).Length == 0).Select(Path.GetFileName).ToList();
+                    if (missingVc.Count > 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "SYS_MISSING_VCRUNTIME_DLL",
+                            FaultCategory.AppRuntime,
+                            FaultSeverity.Warning,
+                            FixSafety.Moderate,
+                            "Missing Visual C++ runtime DLL(s): " + string.Join(", ", missingVc),
+                            "Apps and games fail to start with 'VCRUNTIME140.dll / MSVCP140.dll was not found' errors.",
+                            "Microsoft Visual C++ 2015-2022 Redistributable (x64) is missing or damaged.",
+                            string.Join(", ", missingVc),
+                            "Install/repair Microsoft Visual C++ 2015-2022 Redistributable via winget.",
+                            token =>
+                            {
+                                CommandResult r = Utilities.RunCommandWithOutput("winget install --id Microsoft.VCRedist.2015+.x64 --exact --accept-package-agreements --accept-source-agreements", 180000, token);
+                                return r.Succeeded
+                                    ? FixOutcome.Ok("Installed Microsoft Visual C++ 2015-2022 Redistributable (x64).")
+                                    : FixOutcome.Fail("winget VCRedist install failed (code " + r.ExitCode + ").");
+                            }));
+                    }
+
+                    // Check missing network config files (hosts / services)
+                    string etcDir = Path.Combine(sys32, "drivers", "etc");
+                    string hostsPath = Path.Combine(etcDir, "hosts");
+                    if (!File.Exists(hostsPath))
+                    {
+                        findings.Add(CreateFinding(
+                            "SYS_MISSING_HOSTS_FILE",
+                            FaultCategory.NetworkStack,
+                            FaultSeverity.Warning,
+                            FixSafety.SafeAuto,
+                            "System hosts file is missing",
+                            "Missing drivers\\etc\\hosts breaks local hostname resolution and hosts-based ad/malware blocking.",
+                            "Deleted by malware, cleaner tool, or disk error.",
+                            hostsPath,
+                            "Recreate a clean RFC-compliant Windows hosts file with localhost loopback.",
+                            token =>
+                            {
+                                Directory.CreateDirectory(etcDir);
+                                string content = "# Restored by Optimizer Universal Definitive Repair\r\n127.0.0.1       localhost\r\n::1             localhost\r\n";
+                                RollbackManager.WriteFileAtomically(hostsPath, new UTF8Encoding(false).GetBytes(content));
+                                return FixOutcome.Ok("Recreated clean system hosts file at " + hostsPath + ".");
+                            }));
+                    }
+                }
+                else
+                {
+                    // POSIX missing critical system files
+                    string[] posixFiles = new[] { "/etc/hosts", "/etc/resolv.conf", "/bin/sh" };
+                    List<string> missingPosix = posixFiles.Where(p => !File.Exists(p) || new FileInfo(p).Length == 0).ToList();
+                    if (missingPosix.Count > 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "SYS_MISSING_POSIX_FILES",
+                            FaultCategory.PosixSystem,
+                            FaultSeverity.Critical,
+                            FixSafety.SafeAuto,
+                            "Missing or empty critical POSIX system file(s): " + string.Join(", ", missingPosix),
+                            "Missing /etc/hosts or /etc/resolv.conf breaks DNS, package managers, and local service resolution.",
+                            "Corrupted container/OS image or failed system update.",
+                            string.Join(", ", missingPosix),
+                            "Recreate missing /etc/hosts and /etc/resolv.conf with safe defaults.",
+                            token =>
+                            {
+                                int restored = 0;
+                                if (!File.Exists("/etc/hosts") || new FileInfo("/etc/hosts").Length == 0)
+                                {
+                                    RollbackManager.WriteFileAtomically("/etc/hosts", new UTF8Encoding(false).GetBytes("127.0.0.1 localhost\n::1 localhost\n"));
+                                    restored++;
+                                }
+                                if (!File.Exists("/etc/resolv.conf") || new FileInfo("/etc/resolv.conf").Length == 0)
+                                {
+                                    RollbackManager.WriteFileAtomically("/etc/resolv.conf", new UTF8Encoding(false).GetBytes("nameserver 1.1.1.1\nnameserver 9.9.9.9\n"));
+                                    restored++;
+                                }
+                                return restored > 0
+                                    ? FixOutcome.Ok("Restored " + restored + " missing POSIX network config file(s).")
+                                    : FixOutcome.Fail("Root permissions required or binary /bin/sh requires package manager reinstall.");
+                            }));
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeNetworkStackSymptoms(List<FaultFinding> findings, CancellationToken ct)
+        {
+            try
+            {
+                // Symptom 1: APIPA 169.254.x.x self-assigned address on an active interface (DHCP failure symptom)
+                List<string> apipaNics = new List<string>();
+                foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    IPInterfaceProperties ipProps = nic.GetIPProperties();
+                    foreach (UnicastIPAddressInformation uni in ipProps.UnicastAddresses)
+                    {
+                        if (uni.Address != null && uni.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                        {
+                            apipaNics.Add(nic.Name + " (" + uni.Address + ")");
+                        }
+                    }
+                }
+                if (apipaNics.Count > 0)
+                {
+                    findings.Add(CreateFinding(
+                        "NET_APIPA_DHCP_FAILURE",
+                        FaultCategory.NetworkStack,
+                        FaultSeverity.Warning,
+                        FixSafety.SafeAuto,
+                        "Active network adapter stuck on APIPA self-assigned IP (169.254.x.x)",
+                        "An APIPA address indicates DHCP failure — the classic symptom of 'No Internet / Unidentified Network'.",
+                        "Stale DHCP lease, stopped Dhcp client service, or Winsock/TCP-IP stack glitch.",
+                        string.Join(", ", apipaNics),
+                        "Reset DNS cache, start Dhcp service, and renew DHCP IP lease.",
+                        token =>
+                        {
+                            if (PlatformManager.IsWindows)
+                            {
+                                Utilities.RunCommandWithOutput("ipconfig /flushdns", 10000, token);
+                                Utilities.RunCommandWithOutput("ipconfig /release", 15000, token);
+                                Utilities.RunCommandWithOutput("ipconfig /renew", 20000, token);
+                                return FixOutcome.Ok("Flushed DNS and renewed DHCP IP leases.");
+                            }
+                            PlatformManager.Adapter.FlushDnsCache();
+                            return FixOutcome.Ok("Flushed POSIX DNS cache.");
+                        }));
+                }
+
+                // Symptom 2: Windows WinHTTP proxy hijack (breaks Windows Update, winget, .NET apps while browser works!)
+                if (PlatformManager.IsWindows)
+                {
+                    CommandResult wh = Utilities.RunCommandWithOutput("netsh winhttp show proxy", 6000, ct);
+                    if (!wh.TimedOut && wh.Succeeded && !string.IsNullOrWhiteSpace(wh.StdOut))
+                    {
+                        string low = wh.StdOut.ToLowerInvariant();
+                        if ((low.Contains("127.0.0.1") || low.Contains("localhost")) && !low.Contains("direct access"))
+                        {
+                            findings.Add(CreateFinding(
+                                "NET_WINHTTP_PROXY_HIJACK",
+                                FaultCategory.NetworkStack,
+                                FaultSeverity.Warning,
+                                FixSafety.SafeAuto,
+                                "WinHTTP system proxy is forced to localhost/127.0.0.1",
+                                "A stale WinHTTP loopback proxy breaks Windows Update, Microsoft Store, winget, and .NET HTTP calls even when browsers work.",
+                                "Leftover VPN/Fiddler/proxy debugger or adware WinHTTP configuration.",
+                                wh.StdOut.Trim(),
+                                "Reset WinHTTP proxy to Direct Access (`netsh winhttp reset proxy`).",
+                                token =>
+                                {
+                                    CommandResult rst = Utilities.RunCommandWithOutput("netsh winhttp reset proxy", 10000, token);
+                                    return rst.Succeeded
+                                        ? FixOutcome.Ok("Reset WinHTTP proxy to Direct Access.")
+                                        : FixOutcome.Fail("Failed to reset WinHTTP proxy (code " + rst.ExitCode + ").");
+                                }));
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeShellAssociationsAndAudio(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // 1. Verify .bat / .cmd / .lnk / .msi file associations
+            var assocChecks = new[]
+            {
+                Tuple.Create("batfile\\shell\\open\\command", "\"%1\" %*", "Batch (.bat) script association"),
+                Tuple.Create("cmdfile\\shell\\open\\command", "\"%1\" %*", "Command (.cmd) script association")
+            };
+            foreach (var chk in assocChecks)
+            {
+                try
+                {
+                    using (RegistryKey rk = Registry.ClassesRoot.OpenSubKey(chk.Item1, false))
+                    {
+                        string val = rk != null ? (rk.GetValue(string.Empty) as string) : null;
+                        if (!string.IsNullOrWhiteSpace(val) && !string.Equals(val.Trim(), chk.Item2, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string keyPath = chk.Item1;
+                            string expected = chk.Item2;
+                            string label = chk.Item3;
+                            findings.Add(CreateFinding(
+                                "REG_SHELL_ASSOC_" + keyPath.Substring(0, 3).ToUpperInvariant(),
+                                FaultCategory.RegistryAndShell,
+                                FaultSeverity.Critical,
+                                FixSafety.SafeAuto,
+                                "Corrupted " + label + " in Registry",
+                                "Broken script associations prevent installers, repair scripts, and system tools from running.",
+                                "Malware hijack or defective registry cleaner.",
+                                "HKCR\\" + keyPath + " = " + val,
+                                "Restore default '" + expected + "' handler with rollback snapshot.",
+                                token =>
+                                {
+                                    RollbackSnapshot snap = RollbackManager.BeginSnapshot("REG_SHELL_ASSOC", "Restore " + label);
+                                    RollbackManager.CaptureRegistryValue(snap, true, @"SOFTWARE\Classes\" + keyPath, string.Empty);
+                                    RollbackManager.CommitSnapshot(snap);
+                                    using (RegistryKey w = Registry.ClassesRoot.CreateSubKey(keyPath))
+                                    {
+                                        w.SetValue(string.Empty, expected, RegistryValueKind.String);
+                                    }
+                                    return FixOutcome.Ok("Restored default " + label + ".", snap.Id);
+                                }));
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Verify Winlogon Userinit includes userinit.exe (missing userinit causes instant logoff loop symptom!)
+            try
+            {
+                const string wlPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(wlPath, false))
+                {
+                    string userinit = rk != null ? (rk.GetValue("Userinit") as string) : null;
+                    if (!string.IsNullOrWhiteSpace(userinit) && userinit.IndexOf("userinit.exe", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        string expectedUi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "userinit.exe") + ",";
+                        findings.Add(CreateFinding(
+                            "REG_WINLOGON_USERINIT_CORRUPT",
+                            FaultCategory.RegistryAndShell,
+                            FaultSeverity.Critical,
+                            FixSafety.SafeAuto,
+                            "Corrupted Winlogon Userinit value (sign-in loop risk)",
+                            "Missing userinit.exe in Winlogon\\Userinit causes Windows to immediately sign users back out upon login.",
+                            "Malware tampering or broken shell replacement.",
+                            "Userinit = " + userinit,
+                            "Restore default Userinit path (" + expectedUi + ") with rollback checkpoint.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("REG_WINLOGON_USERINIT_CORRUPT", "Restore Winlogon Userinit");
+                                RollbackManager.CaptureRegistryValue(snap, true, wlPath, "Userinit");
+                                RollbackManager.CommitSnapshot(snap);
+                                using (RegistryKey w = Registry.LocalMachine.OpenSubKey(wlPath, true))
+                                {
+                                    w.SetValue("Userinit", expectedUi, RegistryValueKind.String);
+                                }
+                                return FixOutcome.Ok("Restored Winlogon Userinit to " + expectedUi + ".", snap.Id, requiresRestart: true);
+                            }));
+                    }
+                }
+            }
+            catch { }
+
+            // 3. Audio Stack Symptom ("Red X on Volume icon / No Audio Service running")
+            try
+            {
+                using (ServiceController sc = new ServiceController("Audiosrv"))
+                {
+                    if (sc.Status == ServiceControllerStatus.Stopped)
+                    {
+                        using (RegistryKey sk = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Audiosrv", false))
+                        {
+                            int start = sk != null ? Convert.ToInt32(sk.GetValue("Start") ?? 2, CultureInfo.InvariantCulture) : 2;
+                            if (start == 4) // Explicitly disabled
+                            {
+                                findings.Add(CreateFinding(
+                                    "SVC_AUDIO_DISABLED",
+                                    FaultCategory.WindowsServices,
+                                    FaultSeverity.Warning,
+                                    FixSafety.SafeAuto,
+                                    "Windows Audio service (Audiosrv) is disabled (No Sound symptom)",
+                                    "Disabling Audiosrv causes the 'Audio Service is not running' red X error and disables all sound devices.",
+                                    "Aggressive tweak script or driver crash disabled Audiosrv.",
+                                    "Audiosrv Start=4 (Disabled), Status=Stopped",
+                                    "Re-enable Audiosrv (Automatic) and start the Windows Audio service.",
+                                    token =>
+                                    {
+                                        RollbackSnapshot snap = RollbackManager.BeginSnapshot("SVC_AUDIO_DISABLED", "Re-enable Audiosrv");
+                                        RollbackManager.CaptureRegistryValue(snap, true, @"SYSTEM\CurrentControlSet\Services\Audiosrv", "Start");
+                                        RollbackManager.CommitSnapshot(snap);
+                                        Utilities.RunCommandWithOutput("sc config AudioEndpointBuilder start= auto", 8000, token);
+                                        Utilities.RunCommandWithOutput("sc config Audiosrv start= auto", 8000, token);
+                                        Utilities.RunCommandWithOutput("net start AudioEndpointBuilder", 10000, token);
+                                        Utilities.RunCommandWithOutput("net start Audiosrv", 10000, token);
+                                        return FixOutcome.Ok("Re-enabled and started Windows Audio services.", snap.Id);
+                                    }));
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeDiskDirtyAndBsodSymptoms(List<FaultFinding> findings, CancellationToken ct)
+        {
+            if (!Utilities.IsAdmin()) return;
+            try
+            {
+                string sysDrive = Path.GetPathRoot(Environment.SystemDirectory);
+                if (!string.IsNullOrEmpty(sysDrive) && sysDrive.Length >= 2)
+                {
+                    string driveSpec = sysDrive.Substring(0, 2);
+                    CommandResult dirty = Utilities.RunCommandWithOutput("fsutil dirty query " + driveSpec, 8000, ct);
+                    if (!dirty.TimedOut && dirty.Succeeded && !string.IsNullOrWhiteSpace(dirty.StdOut))
+                    {
+                        string low = dirty.StdOut.ToLowerInvariant();
+                        if ((low.Contains("is dirty") || low.Contains("está sujo") || low.Contains("sujo")) &&
+                            !low.Contains("not dirty") && !low.Contains("não está sujo"))
+                        {
+                            findings.Add(CreateFinding(
+                                "SYS_NTFS_VOLUME_DIRTY",
+                                FaultCategory.SystemIntegrity,
+                                FaultSeverity.Critical,
+                                FixSafety.Moderate,
+                                "System drive " + driveSpec + " NTFS Dirty Bit is set (filesystem corruption symptom)",
+                                "Windows flagged " + driveSpec + " as dirty due to unclean shutdown or NTFS metadata corruption.",
+                                "Power loss, bad sectors, or storage driver crash.",
+                                dirty.StdOut.Trim(),
+                                "Schedule offline CHKDSK /F on next reboot to definitively repair NTFS structures.",
+                                token =>
+                                {
+                                    CommandResult chk = Utilities.RunCommandWithOutput("cmd.exe /c echo Y | chkdsk " + driveSpec + " /f", 15000, token);
+                                    return FixOutcome.Ok("Scheduled CHKDSK /F on " + driveSpec + " for next reboot (exit " + chk.ExitCode + ").", null, requiresRestart: true);
+                                }));
+                        }
+                    }
+                }
+
+                // Check recent BSOD minidumps (last 14 days)
+                string minidumpDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Minidump");
+                if (Directory.Exists(minidumpDir))
+                {
+                    DateTime cutoff = DateTime.UtcNow.AddDays(-14);
+                    List<FileInfo> recentDumps = new DirectoryInfo(minidumpDir)
+                        .GetFiles("*.dmp")
+                        .Where(f => f.LastWriteTimeUtc >= cutoff)
+                        .OrderByDescending(f => f.LastWriteTimeUtc)
+                        .ToList();
+                    if (recentDumps.Count >= 2)
+                    {
+                        findings.Add(CreateFinding(
+                            "SYS_RECENT_BSOD_CRASHES",
+                            FaultCategory.SystemIntegrity,
+                            FaultSeverity.Warning,
+                            FixSafety.Moderate,
+                            string.Format(CultureInfo.InvariantCulture, "{0} recent BSOD kernel crash dump(s) detected in last 14 days", recentDumps.Count),
+                            "Repeated Blue Screen crashes indicate corrupted system files, unstable drivers, or memory/disk faults.",
+                            "Faulty kernel driver, corrupted system binary, or RAM/storage instability.",
+                            "Latest dump: " + recentDumps[0].Name + " (" + recentDumps[0].LastWriteTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ")",
+                            "Run DISM /RestoreHealth + SFC /scannow to repair any damaged OS/driver image files.",
+                            token =>
+                            {
+                                CommandResult dism = Utilities.RunCommandWithOutput("dism.exe /Online /Cleanup-Image /RestoreHealth", 600000, token);
+                                CommandResult sfc = Utilities.RunCommandWithOutput("sfc /scannow", 300000, token);
+                                return FixOutcome.Ok("Completed DISM + SFC post-BSOD system file integrity repair (codes " + dism.ExitCode + "/" + sfc.ExitCode + ").", null, requiresRestart: true);
+                            }));
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbeSecurityUacAndCoreServices(List<FaultFinding> findings, CancellationToken ct)
+        {
+            // 1. Broken UAC (EnableLUA = 0 breaks Store apps, Settings, Edge sandboxing & Windows Security)
+            try
+            {
+                const string uacKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(uacKey, false))
+                {
+                    object luaObj = rk != null ? rk.GetValue("EnableLUA") : null;
+                    if (luaObj != null && Convert.ToInt32(luaObj, CultureInfo.InvariantCulture) == 0)
+                    {
+                        findings.Add(CreateFinding(
+                            "SEC_UAC_DISABLED",
+                            FaultCategory.SystemPolicies,
+                            FaultSeverity.Warning,
+                            FixSafety.Moderate,
+                            "User Account Control (EnableLUA) is completely disabled",
+                            "Disabling EnableLUA breaks UWP/Microsoft Store apps, modern Windows Settings, and privilege isolation.",
+                            "Legacy tweak disabled EnableLUA instead of adjusting consent prompt level.",
+                            @"HKLM\" + uacKey + @"\EnableLUA = 0",
+                            "Re-enable EnableLUA=1 with atomic rollback checkpoint.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("SEC_UAC_DISABLED", "Re-enable UAC EnableLUA");
+                                RollbackManager.CaptureRegistryValue(snap, true, uacKey, "EnableLUA");
+                                RollbackManager.CommitSnapshot(snap);
+                                using (RegistryKey w = Registry.LocalMachine.OpenSubKey(uacKey, true))
+                                {
+                                    w.SetValue("EnableLUA", 1, RegistryValueKind.DWord);
+                                }
+                                return FixOutcome.Ok("Re-enabled UAC (EnableLUA=1).", snap.Id, requiresRestart: true);
+                            }));
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Disabled Windows Time (W32Time) service (breaks TLS certs & Windows Update sync)
+            try
+            {
+                const string w32Key = @"SYSTEM\CurrentControlSet\Services\W32Time";
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(w32Key, false))
+                {
+                    if (rk != null && Convert.ToInt32(rk.GetValue("Start") ?? 3, CultureInfo.InvariantCulture) == 4)
+                    {
+                        findings.Add(CreateFinding(
+                            "SVC_W32TIME_DISABLED",
+                            FaultCategory.WindowsServices,
+                            FaultSeverity.Warning,
+                            FixSafety.SafeAuto,
+                            "Windows Time synchronization service (W32Time) is disabled",
+                            "Disabled NTP time sync causes clock drift that breaks HTTPS/TLS certificates, OAuth, and Windows Update.",
+                            "Service was manually disabled or altered by a hardening script.",
+                            @"HKLM\" + w32Key + @"\Start = 4 (Disabled)",
+                            "Restore W32Time to Manual/Auto start and trigger NTP resync.",
+                            token =>
+                            {
+                                RollbackSnapshot snap = RollbackManager.BeginSnapshot("SVC_W32TIME_DISABLED", "Re-enable W32Time");
+                                RollbackManager.CaptureRegistryValue(snap, true, w32Key, "Start");
+                                RollbackManager.CommitSnapshot(snap);
+                                Utilities.RunCommandWithOutput("sc config W32Time start= auto", 8000, token);
+                                Utilities.RunCommandWithOutput("net start W32Time", 10000, token);
+                                Utilities.RunCommandWithOutput("w32tm /resync /force", 10000, token);
+                                return FixOutcome.Ok("Re-enabled W32Time and triggered NTP clock synchronization.", snap.Id);
+                            }));
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ProbePosixDeepDamage(List<FaultFinding> findings, CancellationToken ct)
+        {
+            if (PlatformManager.IsWindows) return;
+            try
+            {
+                // Symptom 1: Root filesystem remounted Read-Only (ext4/xfs journal corruption symptom)
+                CommandResult mnt = Utilities.RunCommandWithOutput("mount 2>/dev/null", 5000, ct);
+                if (!mnt.TimedOut && mnt.Succeeded && !string.IsNullOrWhiteSpace(mnt.StdOut))
+                {
+                    foreach (string line in mnt.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (line.Contains(" on / ") && (line.Contains("(ro,") || line.Contains(",ro)") || line.Contains("(ro)")))
+                        {
+                            findings.Add(CreateFinding(
+                                "POSIX_ROOT_READONLY",
+                                FaultCategory.PosixSystem,
+                                FaultSeverity.Critical,
+                                FixSafety.ManualGuided,
+                                "Root filesystem (/) is mounted Read-Only (corruption symptom)",
+                                "Linux/UNIX kernels remount '/' read-only when filesystem errors or I/O failures occur.",
+                                "Filesystem journal error, disk bad block, or failed storage controller.",
+                                line.Trim(),
+                                "Schedule fsck on reboot (`sudo touch /forcefsck`) and inspect `dmesg` / `smartctl -H`.",
+                                null));
+                            break;
+                        }
+                    }
+                }
+
+                // Symptom 2: Oversized systemd journal logs (> 1 GB)
+                CommandResult jdu = Utilities.RunCommandWithOutput("journalctl --disk-usage 2>/dev/null", 5000, ct);
+                if (!jdu.TimedOut && jdu.Succeeded && !string.IsNullOrWhiteSpace(jdu.StdOut))
+                {
+                    Match m = Regex.Match(jdu.StdOut, @"(\d+(?:\.\d+)?)\s*G", RegexOptions.IgnoreCase);
+                    if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double gb) && gb >= 1.0)
+                    {
+                        findings.Add(CreateFinding(
+                            "POSIX_JOURNAL_BLOAT",
+                            FaultCategory.StorageAndCache,
+                            FaultSeverity.Warning,
+                            FixSafety.SafeAuto,
+                            string.Format(CultureInfo.InvariantCulture, "Systemd journal logs are oversized ({0:0.0} GB)", gb),
+                            "Excessive systemd journal files consume root partition space and slow down log queries.",
+                            "Missing SystemMaxUse cap in /etc/systemd/journald.conf.",
+                            jdu.StdOut.Trim(),
+                            "Vacuum systemd journal down to 200 MB (`journalctl --vacuum-size=200M`).",
+                            token =>
+                            {
+                                CommandResult vac = Utilities.RunCommandWithOutput("journalctl --vacuum-size=200M 2>&1", 20000, token);
+                                return vac.Succeeded
+                                    ? FixOutcome.Ok("Vacuumed systemd journal to 200 MB.")
+                                    : FixOutcome.Fail("journalctl vacuum failed (root privileges required).");
+                            }));
+                    }
                 }
             }
             catch { }

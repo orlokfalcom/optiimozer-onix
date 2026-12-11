@@ -67,6 +67,22 @@ static void test_validators_and_shell_quote(void)
 
     opt_shell_quote_posix("a'b", q, sizeof(q));
     OPT_ASSERT(strcmp(q, "'a'\"'\"'b'") == 0, "opt_shell_quote_posix safely escapes single quotes");
+
+    OPT_ASSERT(opt_is_safe_header_token("abc123+/=._-") == 1, "accepts base64/JWT header tokens");
+    OPT_ASSERT(opt_is_safe_header_token("tok\r\nX-Injected: 1") == 0, "rejects CRLF in header token");
+    OPT_ASSERT(opt_is_safe_header_token("has space") == 0, "rejects whitespace in header token");
+
+    {
+        char s1[] = "a,b,c";
+        char s2[] = "1:2:3";
+        char *sv1 = NULL, *sv2 = NULL;
+        char *a1 = opt_strtok_r(s1, ",", &sv1);
+        char *b1 = opt_strtok_r(s2, ":", &sv2);
+        char *a2 = opt_strtok_r(NULL, ",", &sv1);
+        char *b2 = opt_strtok_r(NULL, ":", &sv2);
+        OPT_ASSERT(a1 && b1 && a2 && b2 && strcmp(a1, "a") == 0 && strcmp(b1, "1") == 0 && strcmp(a2, "b") == 0 && strcmp(b2, "2") == 0,
+            "opt_strtok_r is fully reentrant across interleaved tokenizers");
+    }
 }
 
 static void test_auth_token_and_const_time(void)
@@ -242,8 +258,17 @@ static void test_parallel_diag_and_json(void)
         OPT_ASSERT(!b.truncated, "diagnostic JSON did not truncate");
         OPT_ASSERT(b.data[0] == '{' && b.data[b.len - 1] == '}', "diagnostic JSON starts/ends with braces");
         OPT_ASSERT(strstr(b.data, "\"healthScore\":") != NULL, "diagnostic JSON includes healthScore");
-        OPT_ASSERT(strstr(b.data, "\"probes\":[") != NULL, "diagnostic JSON includes probes telemetry");
-        free(jbuf);
+    OPT_ASSERT(strstr(b.data, "\"probes\":[") != NULL, "diagnostic JSON includes probes telemetry");
+    free(jbuf);
+    }
+
+    {
+        OptDiagReport after;
+        OptDiagDiff diff;
+        int before_score = -1;
+        int repaired = opt_diag_definitive_repair(&info, &after, 1, 1, 1, &diff, &before_score);
+        OPT_ASSERT(before_score >= 0 && before_score <= 100, "definitive repair dry-run captures before_score");
+        OPT_ASSERT(after.health_score >= 0 && after.health_score <= 100 && repaired >= 0, "definitive repair dry-run returns valid after report");
     }
 }
 

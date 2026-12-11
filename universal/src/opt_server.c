@@ -33,6 +33,7 @@ typedef SOCKET OptSocket;
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -81,21 +82,38 @@ typedef struct {
 } RateBucket;
 
 static RateBucket g_rate_buckets[32];
+#if OPT_TIER_WIN32
+static CRITICAL_SECTION g_rate_lock;
+static LONG g_active_workers = 0;
+#else
+static pthread_mutex_t g_rate_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_active_workers = 0;
+#endif
 
 static int check_rate_limit(uint32_t client_ip)
 {
     uint64_t now = opt_now_ms();
-    int i, empty = -1, oldest = 0;
+    int i, empty = -1, oldest = 0, allowed = 1;
+#if OPT_TIER_WIN32
+    EnterCriticalSection(&g_rate_lock);
+#else
+    pthread_mutex_lock(&g_rate_lock);
+#endif
     for (i = 0; i < 32; i++) {
         if (g_rate_buckets[i].ip_addr == client_ip && g_rate_buckets[i].window_start_ms != 0) {
             if (now - g_rate_buckets[i].window_start_ms >= 10000ULL) {
                 g_rate_buckets[i].window_start_ms = now;
                 g_rate_buckets[i].count = 1;
-                return 1;
+                allowed = 1;
+                goto done;
             }
-            if (g_rate_buckets[i].count >= 60) return 0;
+            if (g_rate_buckets[i].count >= 60) {
+                allowed = 0;
+                goto done;
+            }
             g_rate_buckets[i].count++;
-            return 1;
+            allowed = 1;
+            goto done;
         }
         if (g_rate_buckets[i].window_start_ms == 0 && empty < 0) empty = i;
         if (g_rate_buckets[i].window_start_ms < g_rate_buckets[oldest].window_start_ms) oldest = i;
@@ -104,7 +122,13 @@ static int check_rate_limit(uint32_t client_ip)
     g_rate_buckets[i].ip_addr = client_ip;
     g_rate_buckets[i].window_start_ms = now;
     g_rate_buckets[i].count = 1;
-    return 1;
+done:
+#if OPT_TIER_WIN32
+    LeaveCriticalSection(&g_rate_lock);
+#else
+    pthread_mutex_unlock(&g_rate_lock);
+#endif
+    return allowed;
 }
 
 /* XSS-safe Dashboard UI: uses createElement + textContent exclusively (zero innerHTML) */
@@ -252,9 +276,19 @@ static void handle_client(OptSocket client, uint32_t client_ip, const OptPlatfor
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 #endif
 
-    n = recv(client, req, sizeof(req) - 1, 0);
-    if (n <= 0) return;
-    req[n] = '\0';
+    /* Loop recv until full HTTP header block (\r\n\r\n) arrives or buffer fills */
+    {
+        int total_read = 0;
+        while (total_read < (int)(sizeof(req) - 1)) {
+            n = recv(client, req + total_read, (int)(sizeof(req) - 1) - total_read, 0);
+            if (n <= 0) break;
+            total_read += n;
+            req[total_read] = '\0';
+            if (strstr(req, "\r\n\r\n") != NULL || strstr(req, "\n\n") != NULL) break;
+        }
+        if (total_read <= 0) return;
+        req[total_read] = '\0';
+    }
 
     if (sscanf(req, "%15s %255s", method, path) != 2) {
         send_http(client, 400, "Bad Request", "application/json", "{\"error\":\"Bad request\"}", 23);
@@ -425,6 +459,37 @@ static void handle_client(OptSocket client, uint32_t client_ip, const OptPlatfor
         }
     }
 
+    if (strncmp(path, "/api/repair/definitive", 22) == 0) {
+        int dry = strstr(path, "dry=1") != NULL ? 1 : 0;
+        int fast = strstr(path, "fast=1") != NULL ? 1 : 0;
+        OptDiagReport after;
+        OptDiagDiff diff;
+        int before_score = 100, repaired;
+        char *jbuf;
+        if (strcmp(method, "POST") != 0) {
+            send_http(client, 405, "Method Not Allowed", "application/json", "{\"error\":\"POST required\"}", 25);
+            return;
+        }
+        if (!has_csrf_header(req)) {
+            send_http(client, 403, "Forbidden", "application/json", "{\"error\":\"Missing X-Optimizer-Request: 1 header\"}", 49);
+            return;
+        }
+        repaired = opt_diag_definitive_repair(info, &after, 1, dry, fast, &diff, &before_score);
+        jbuf = (char *)malloc(65536);
+        if (!jbuf) { send_http(client, 500, "Internal Server Error", "application/json", "{\"error\":\"OOM\"}", 15); return; }
+        {
+            OptBuf b;
+            opt_buf_init(&b, jbuf, 65536);
+            opt_buf_appendf(&b, "{\"dryRun\":%s,\"beforeScore\":%d,\"afterScore\":%d,\"scoreDelta\":%d,\"repairedCount\":%d,\"verifiedResolved\":%d,\"report\":",
+                dry ? "true" : "false", before_score, after.health_score, after.health_score - before_score, repaired, diff.resolved_count);
+            opt_diag_format_json(info, &after, &b);
+            opt_buf_append_str(&b, "}");
+            send_http(client, 200, "OK", "application/json", b.data, b.len);
+        }
+        free(jbuf);
+        return;
+    }
+
     if (strcmp(path, "/api/dns/flush") == 0) {
         if (strcmp(method, "POST") != 0) {
             send_http(client, 405, "Method Not Allowed", "application/json", "{\"error\":\"POST required\"}", 25);
@@ -499,6 +564,37 @@ static void handle_client(OptSocket client, uint32_t client_ip, const OptPlatfor
     send_http(client, 404, "Not Found", "application/json", "{\"error\":\"Not found\"}", 21);
 }
 
+typedef struct {
+    OptSocket client;
+    uint32_t client_ip;
+    const OptPlatformInfo *info;
+    char auth_token[64];
+} ServerClientCtx;
+
+#if OPT_TIER_WIN32
+static DWORD WINAPI server_client_thread(LPVOID param)
+{
+    ServerClientCtx *ctx = (ServerClientCtx *)param;
+    handle_client(ctx->client, ctx->client_ip, ctx->info, ctx->auth_token[0] ? ctx->auth_token : NULL);
+    opt_close_sock(ctx->client);
+    free(ctx);
+    InterlockedDecrement(&g_active_workers);
+    return 0;
+}
+#else
+static void *server_client_thread(void *param)
+{
+    ServerClientCtx *ctx = (ServerClientCtx *)param;
+    handle_client(ctx->client, ctx->client_ip, ctx->info, ctx->auth_token[0] ? ctx->auth_token : NULL);
+    opt_close_sock(ctx->client);
+    free(ctx);
+    pthread_mutex_lock(&g_rate_lock);
+    if (g_active_workers > 0) g_active_workers--;
+    pthread_mutex_unlock(&g_rate_lock);
+    return NULL;
+}
+#endif
+
 int opt_run_server(const OptPlatformInfo *info, const char *bind_host, int port)
 {
     return opt_run_server_ex(info, bind_host, port, NULL, 0);
@@ -518,6 +614,7 @@ int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int po
         fprintf(stderr, "WSAStartup failed.\n");
         return 1;
     }
+    InitializeCriticalSection(&g_rate_lock);
 #else
     signal(SIGPIPE, SIG_IGN);
 #endif
@@ -576,8 +673,47 @@ int opt_run_server_ex(const OptPlatformInfo *info, const char *bind_host, int po
         memset(&caddr, 0, sizeof(caddr));
         client = accept(srv, (struct sockaddr *)&caddr, &clen);
         if (client == OPT_INVALID_SOCK) continue;
-        handle_client(client, (uint32_t)caddr.sin_addr.s_addr, info, active_token[0] ? active_token : NULL);
-        opt_close_sock(client);
+
+        /* Handle requests on bounded detached worker threads so self-fleet & concurrent API calls never deadlock */
+        {
+            ServerClientCtx *ctx = (ServerClientCtx *)malloc(sizeof(ServerClientCtx));
+            int can_spawn = 0;
+            if (ctx) {
+                ctx->client = client;
+                ctx->client_ip = (uint32_t)caddr.sin_addr.s_addr;
+                ctx->info = info;
+                opt_str_copy(ctx->auth_token, sizeof(ctx->auth_token), active_token);
+#if OPT_TIER_WIN32
+                if (InterlockedIncrement(&g_active_workers) <= 16) {
+                    HANDLE h = CreateThread(NULL, 0, server_client_thread, ctx, 0, NULL);
+                    if (h) { CloseHandle(h); can_spawn = 1; }
+                    else { InterlockedDecrement(&g_active_workers); }
+                } else {
+                    InterlockedDecrement(&g_active_workers);
+                }
+#else
+                pthread_mutex_lock(&g_rate_lock);
+                if (g_active_workers < 16) { g_active_workers++; can_spawn = 1; }
+                pthread_mutex_unlock(&g_rate_lock);
+                if (can_spawn) {
+                    pthread_t tid;
+                    if (pthread_create(&tid, NULL, server_client_thread, ctx) == 0) {
+                        pthread_detach(tid);
+                    } else {
+                        can_spawn = 0;
+                        pthread_mutex_lock(&g_rate_lock);
+                        if (g_active_workers > 0) g_active_workers--;
+                        pthread_mutex_unlock(&g_rate_lock);
+                    }
+                }
+#endif
+                if (!can_spawn) free(ctx);
+            }
+            if (!can_spawn) {
+                handle_client(client, (uint32_t)caddr.sin_addr.s_addr, info, active_token[0] ? active_token : NULL);
+                opt_close_sock(client);
+            }
+        }
     }
 }
 #endif

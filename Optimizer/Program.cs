@@ -244,6 +244,16 @@ namespace Optimizer {
                     return;
                 }
 
+                if (arg == "/autodetect-apps" || arg == "--autodetect-apps")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    AutoDetectAppsResult ad = OsEssentialsAdvisor.AutoDetectNeededApps();
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(ad, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(ad.NeededFeedCount > 0 || ad.MissingSystemRuntimeCount > 0 ? 2 : 0);
+                    return;
+                }
+
                 if (arg == "/essentials" || arg == "--essentials")
                 {
                     SILENT_MODE = true;
@@ -259,6 +269,26 @@ namespace Optimizer {
                     }
                     Console.WriteLine(output);
                     Environment.Exit(ess.MissingCriticalCount > 0 ? 2 : 0);
+                    return;
+                }
+
+                if (arg == "/definitive-repair" || arg == "--definitive-repair" || arg == "/definitive" || arg == "--definitive")
+                {
+                    SILENT_MODE = true;
+                    LoadSettings();
+                    string exportPath = ParseStringSwitch(switches, "export", null);
+                    DefinitiveRepairResult res = FaultDetectionEngine.DefinitiveRepairAsync(
+                        includeModerate: true,
+                        dryRun: scanOpts.DryRun,
+                        fastMode: scanOpts.FastMode,
+                        progress: null,
+                        cancellationToken: default(CancellationToken)).GetAwaiter().GetResult();
+                    if (!string.IsNullOrWhiteSpace(exportPath) && res.FinalReport != null)
+                    {
+                        FaultDetectionEngine.ExportReport(res.FinalReport, exportPath);
+                    }
+                    Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(res, Newtonsoft.Json.Formatting.Indented));
+                    Environment.Exit(res.RemainingFaultCount > 0 && res.FinalReport != null && res.FinalReport.CriticalCount > 0 ? 2 : 0);
                     return;
                 }
 

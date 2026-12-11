@@ -148,7 +148,7 @@ namespace Optimizer {
                         {
                             FleetNodeResult r = current.Item2
                                 ? QuerySshNode(current.Item1, action, fastMode, dryRun, ct)
-                                : QueryHttpNode(current.Item1, action, authToken, fastMode, dryRun);
+                                : QueryHttpNode(current.Item1, action, authToken, fastMode, dryRun, ct);
                             results.Add(r);
                         }
                         finally
@@ -179,7 +179,7 @@ namespace Optimizer {
             };
         }
 
-        static FleetNodeResult QueryHttpNode(string targetUrl, string action, string authToken, bool fastMode, bool dryRun)
+        static FleetNodeResult QueryHttpNode(string targetUrl, string action, string authToken, bool fastMode, bool dryRun, CancellationToken ct)
         {
             FleetNodeResult res = new FleetNodeResult { Target = targetUrl, Transport = "http" };
             Stopwatch sw = Stopwatch.StartNew();
@@ -223,6 +223,7 @@ namespace Optimizer {
                     req.Headers["Authorization"] = "Bearer " + authToken;
                 }
 
+                using (ct.Register(() => { try { req.Abort(); } catch { } }))
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     res.HttpStatus = (int)resp.StatusCode;
@@ -230,8 +231,8 @@ namespace Optimizer {
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string body = sr.ReadToEnd();
-                        ParseNodeJson(body, res);
-                        res.Reachable = res.HttpStatus == 200;
+                        bool parsedOk = ParseNodeJson(body, res);
+                        res.Reachable = res.HttpStatus == 200 && parsedOk;
                     }
                 }
             }
@@ -297,9 +298,8 @@ namespace Optimizer {
                 int brace = cr.StdOut.IndexOf('{');
                 if (brace >= 0)
                 {
-                    res.Reachable = true;
                     res.HttpStatus = 200;
-                    ParseNodeJson(cr.StdOut.Substring(brace), res);
+                    res.Reachable = ParseNodeJson(cr.StdOut.Substring(brace), res);
                     return res;
                 }
             }
@@ -308,9 +308,13 @@ namespace Optimizer {
             return res;
         }
 
-        static void ParseNodeJson(string json, FleetNodeResult res)
+        static bool ParseNodeJson(string json, FleetNodeResult res)
         {
-            if (string.IsNullOrWhiteSpace(json)) return;
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                res.Error = "Empty JSON response";
+                return false;
+            }
             try
             {
                 JObject obj = JObject.Parse(json);
@@ -320,10 +324,12 @@ namespace Optimizer {
                 res.FixedCount = (int?)obj["fixedCount"] ?? (int?)obj["FixedCount"] ?? 0;
                 res.Platform = (string)obj["platform"] ?? (string)obj["PlatformFamily"] ?? (string)obj["family"] ?? (string)obj["Family"] ?? string.Empty;
                 res.Hostname = (string)obj["hostname"] ?? (string)obj["MachineName"] ?? string.Empty;
+                return true;
             }
             catch (Exception ex)
             {
                 res.Error = "JSON parse error: " + ex.Message;
+                return false;
             }
         }
 

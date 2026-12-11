@@ -181,6 +181,23 @@ namespace Optimizer {
         public int NewCriticalCount { get; set; }
     }
 
+    public sealed class DefinitiveRepairResult {
+        public bool DryRun { get; set; }
+        public int BeforeScore { get; set; }
+        public int AfterScore { get; set; }
+        public int ScoreDelta { get; set; }
+        public int InitialFaultCount { get; set; }
+        public int RepairedCount { get; set; }
+        public int FailedFixCount { get; set; }
+        public int VerifiedResolvedCount { get; set; }
+        public int RemainingFaultCount { get; set; }
+        public bool RequiresRestart { get; set; }
+        public long TotalDurationMs { get; set; }
+        public DiagnosticReport FinalReport { get; set; }
+        public DiagnosticReportDiff VerificationDiff { get; set; }
+        public List<string> ActionLog { get; set; } = new List<string>();
+    }
+
     public sealed class RollbackActionRecord {
         /// <summary>Supported: "RegistryValue", "File", "ServiceState", "Sysctl", "Command"</summary>
         public string ActionType { get; set; }

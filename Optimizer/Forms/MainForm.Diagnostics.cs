@@ -18,7 +18,7 @@ namespace Optimizer {
         CardPanel _diagActionCard, _diagListCard, _diagDetailCard;
         StatTile _diagScoreTile, _diagFoundTile, _diagFixedTile, _diagSelfHealTile;
         FluentLabel _diagActionCap, _diagStatus, _diagListCap, _diagCount, _diagDetailCap, _diagDetailBody, _diagMetricsLbl;
-        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
+        FluentButton _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn, _diagFixSingleBtn, _diagClearRuntimeBtn;
         LinkLabel _diagFilterAll, _diagFilterCrit, _diagFilterAuto, _diagFilterFixed, _diagFilterTelemetry, _diagFilterEssentials, _diagFilterFleet, _diagFilterRuntime, _diagToggleSelect;
         TextBox _diagSearch;
         BusyBar _diagBusy;
@@ -67,6 +67,7 @@ namespace Optimizer {
             _diagScanBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont };
             _diagFastScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagAutoFixBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont, Enabled = false };
+            _diagDefinitiveRepairBtn = new FluentButton { Kind = ButtonKind.Primary, Font = btnFont };
             _diagDryRunBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagFixSelectedBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
             _diagRollbackBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont, Enabled = false };
@@ -74,7 +75,7 @@ namespace Optimizer {
             _diagWebServerBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagFleetScanBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
             _diagEssentialsBtn = new FluentButton { Kind = ButtonKind.Standard, Font = btnFont };
-            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn });
+            _diagActionCard.Controls.AddRange(new Control[] { _diagBusy, _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn });
 
             // Findings / Telemetry / Essentials / Fleet / Runtime Log Card
             _diagListCard = NewCard(diagnosticsTab);
@@ -109,6 +110,7 @@ namespace Optimizer {
             _diagScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync(fastMode: false);
             _diagFastScanBtn.Click += async (s, e) => await RunDiagnosticsScanAsync(fastMode: true);
             _diagAutoFixBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync(dryRun: false);
+            _diagDefinitiveRepairBtn.Click += async (s, e) => await RunDefinitiveFullRepairAsync();
             _diagDryRunBtn.Click += async (s, e) => await RunAutoFixAllSafeAsync(dryRun: true);
             _diagFixSelectedBtn.Click += async (s, e) => await RunFixSelectedAsync();
             _diagFixSingleBtn.Click += async (s, e) => await RunFixSingleAsync();
@@ -222,6 +224,7 @@ namespace Optimizer {
             _diagScanBtn.Text = _diagBusyFlag ? T("diagCancel", "Cancel") : T("diagScanNow", "Scan System");
             _diagFastScanBtn.Text = T("diagFastScan", "Fast Scan");
             _diagAutoFixBtn.Text = T("diagAutoFixAll", "Auto-Fix Safe Issues");
+            _diagDefinitiveRepairBtn.Text = T("diagDefinitiveRepair", "Definitive Full Repair");
             _diagDryRunBtn.Text = T("diagDryRun", "Simulate Fix");
             _diagFixSelectedBtn.Text = T("diagFixSelected", "Fix Selected");
             _diagRollbackBtn.Text = T("diagRollback", "Rollback Last Fix");
@@ -255,7 +258,7 @@ namespace Optimizer {
 
             SetCue(_diagSearch, T("diagSearchCue", "Filter faults by title, rule, or cause..."));
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 36 parallel capability-gated probes across your OS and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 42 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
 
             _diagDetailCap.Text = T("diagDetailsCap", "Fault Root-Cause & Remediation Inspector");
@@ -439,8 +442,24 @@ namespace Optimizer {
                 }
 
                 if (_embeddedServer == null) _embeddedServer = new EmbeddedDashboardServer();
-                _embeddedServer.Start("127.0.0.1", 8787, null, requireAuth: true);
-                _diagWebServerBtn.Text = T("diagStopWebApi", "Stop Web API");
+                int chosenPort = 8787;
+                Exception lastErr = null;
+                for (int p = 8787; p <= 8797; p++)
+                {
+                    try
+                    {
+                        _embeddedServer.Start("127.0.0.1", p, null, requireAuth: true);
+                        chosenPort = p;
+                        lastErr = null;
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex;
+                    }
+                }
+                if (lastErr != null) throw lastErr;
+                _diagWebServerBtn.Text = T("diagStopWebApi", "Stop Web API") + " (:" + chosenPort + ")";
                 _diagStatus.Text = string.Format(CultureInfo.InvariantCulture,
                     "Web Dashboard active at {0}  |  192-bit Bearer Token: {1}  |  Prometheus: /api/metrics",
                     _embeddedServer.DashboardUrl, _embeddedServer.ActiveToken);
@@ -602,7 +621,7 @@ namespace Optimizer {
                 return;
             }
 
-            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 36 parallel diagnostic probes..."));
+            SetDiagBusy(true, fastMode ? T("diagFastScanningStart", "Running parallel fast scan...") : T("diagScanningStart", "Initializing 42 parallel diagnostic probes..."));
             if (_diagMode == DiagViewMode.RuntimeLog || _diagMode == DiagViewMode.Telemetry || _diagMode == DiagViewMode.Essentials || _diagMode == DiagViewMode.Fleet) SetDiagViewMode(DiagViewMode.All);
 
             _diagCts = new CancellationTokenSource();
@@ -647,6 +666,62 @@ namespace Optimizer {
             {
                 Logger.LogError("MainForm.RunDiagnosticsScanAsync", ex.Message, ex.StackTrace);
                 _diagStatus.Text = "Scan error: " + ex.Message;
+            }
+            finally
+            {
+                if (_diagCts != null) { _diagCts.Dispose(); _diagCts = null; }
+                SetDiagBusy(false);
+            }
+        }
+
+        async Task RunDefinitiveFullRepairAsync()
+        {
+            if (_diagBusyFlag) return;
+            string confirmMsg = T("diagConfirmDefinitive",
+                "Run Complete Definitive System Repair?\n\nThis will:\n1. Deep-scan all 42 probes (missing files, registry/shell corruption, locks, conflicts, network, disk & services)\n2. Apply ordered atomic repairs with automatic rollback checkpoints\n3. Re-scan to verify every repaired fault is permanently resolved.");
+            if (FluentMessageBox.Show(confirmMsg, "Optimizer Definitive Repair", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            SetDiagBusy(true, T("diagDefinitiveRunning", "Running closed-loop definitive repair (Scan -> Atomic Fix -> Verification)..."));
+            if (_diagMode != DiagViewMode.All) SetDiagViewMode(DiagViewMode.All);
+            _diagCts = new CancellationTokenSource();
+            var progress = new Progress<DiagnosticProgress>(p => { _diagStatus.Text = p.StatusMessage; });
+
+            try
+            {
+                DefinitiveRepairResult res = await FaultDetectionEngine.DefinitiveRepairAsync(
+                    includeModerate: true,
+                    dryRun: false,
+                    fastMode: false,
+                    progress: progress,
+                    cancellationToken: _diagCts.Token);
+
+                _diagLastReport = res.FinalReport;
+                _diagAllFindings.Clear();
+                if (res.FinalReport != null && res.FinalReport.Findings != null)
+                    _diagAllFindings.AddRange(res.FinalReport.Findings);
+
+                ApplyDiagnosticsFilter();
+                UpdateDiagnosticsStats();
+                if (res.RequiresRestart) ShowRestartNeeded();
+
+                _diagStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                    T("diagDefinitiveDone", "Definitive Repair verified in {0:0.0}s: Health {1} -> {2}/100 ({3:+#;-#;0}) | Repaired: {4} | Verified Resolved: {5} | Remaining: {6}."),
+                    res.TotalDurationMs / 1000.0,
+                    res.BeforeScore,
+                    res.AfterScore,
+                    res.ScoreDelta,
+                    res.RepairedCount,
+                    res.VerifiedResolvedCount,
+                    res.RemainingFaultCount);
+            }
+            catch (OperationCanceledException)
+            {
+                _diagStatus.Text = T("diagScanCancelled", "Diagnostic scan cancelled.");
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("MainForm.RunDefinitiveFullRepairAsync", ex.Message, ex.StackTrace);
+                _diagStatus.Text = "Definitive repair error: " + ex.Message;
             }
             finally
             {
@@ -739,7 +814,13 @@ namespace Optimizer {
             {
                 FixOutcome outcome = await FaultDetectionEngine.FixFindingAsync(target, _diagCts.Token);
                 if (outcome.RequiresRestart) ShowRestartNeeded();
+                List<ProbeExecutionSummary> prevTimings = _diagLastReport != null ? _diagLastReport.ProbeTimings : new List<ProbeExecutionSummary>();
+                int prevWorkers = _diagLastReport != null ? _diagLastReport.WorkerCount : 0;
+                bool prevFast = _diagLastReport != null && _diagLastReport.FastMode;
                 _diagLastReport = FaultDetectionEngine.BuildReport(_diagAllFindings, _diagLastReport != null ? _diagLastReport.ScanDurationMs : 0);
+                _diagLastReport.ProbeTimings = prevTimings;
+                _diagLastReport.WorkerCount = prevWorkers;
+                _diagLastReport.FastMode = prevFast;
                 ApplyDiagnosticsFilter();
                 UpdateDiagnosticsStats();
                 _diagStatus.Text = outcome.Succeeded
@@ -774,17 +855,40 @@ namespace Optimizer {
 
         void ExportDiagnosticsReport()
         {
-            if (_diagLastReport == null) return;
+            bool exportEssentials = _diagMode == DiagViewMode.Essentials && _diagLastEssentials != null;
+            bool exportFleet = _diagMode == DiagViewMode.Fleet && _diagLastFleetReport != null;
+            if (!exportEssentials && !exportFleet && _diagLastReport == null) return;
+
             using (SaveFileDialog sfd = new SaveFileDialog())
             {
                 sfd.Title = T("diagExport", "Export Report");
-                sfd.Filter = "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json|Prometheus Metrics (*.prom)|*.prom";
-                sfd.FileName = "Optimizer-DiagnosticReport-" + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".md";
+                sfd.Filter = (exportEssentials || exportFleet)
+                    ? "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json"
+                    : "Markdown Report (*.md)|*.md|JSON Report (*.json)|*.json|Prometheus Metrics (*.prom)|*.prom";
+                string prefix = exportEssentials ? "Optimizer-OsEssentials-" : (exportFleet ? "Optimizer-FleetReport-" : "Optimizer-DiagnosticReport-");
+                sfd.FileName = prefix + DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".md";
                 if (sfd.ShowDialog() != DialogResult.OK) return;
 
                 try
                 {
-                    FaultDetectionEngine.ExportReport(_diagLastReport, sfd.FileName);
+                    if (exportEssentials)
+                    {
+                        string data = sfd.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                            ? OsEssentialsAdvisor.FormatJson(_diagLastEssentials)
+                            : OsEssentialsAdvisor.FormatMarkdown(_diagLastEssentials);
+                        RollbackManager.WriteFileAtomically(sfd.FileName, new System.Text.UTF8Encoding(false).GetBytes(data));
+                    }
+                    else if (exportFleet)
+                    {
+                        string data = sfd.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                            ? FleetOrchestrator.FormatJson(_diagLastFleetReport)
+                            : FleetOrchestrator.FormatMarkdown(_diagLastFleetReport);
+                        RollbackManager.WriteFileAtomically(sfd.FileName, new System.Text.UTF8Encoding(false).GetBytes(data));
+                    }
+                    else
+                    {
+                        FaultDetectionEngine.ExportReport(_diagLastReport, sfd.FileName);
+                    }
                     _diagStatus.Text = string.Format(T("diagExported", "Diagnostic report exported to {0}"), Path.GetFileName(sfd.FileName));
                 }
                 catch (Exception ex)
@@ -835,7 +939,7 @@ namespace Optimizer {
 
             List<FaultFinding> filtered = seq.ToList();
             _diagFaultList.EmptyText = _diagLastReport == null
-                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 18 deep failure-detection probes across Windows and Optimizer.")
+                ? T("diagEmptyBeforeScan", "Click \"Scan System\" to run 42 parallel capability-gated probes across your OS and Optimizer.")
                 : T("diagEmptyHealthy", "No faults match this filter. Your system looks healthy!");
             _diagFaultList.SetItems(filtered, keepId);
             _diagCount.Text = string.Format(T("diagShowingCount", "{0} of {1} finding(s)"), filtered.Count, _diagAllFindings.Count);
@@ -863,9 +967,12 @@ namespace Optimizer {
             bool hasSafe = _diagAllFindings.Any(f => f.IsSafeAutoFix);
             _diagFastScanBtn.Enabled = idle;
             _diagAutoFixBtn.Enabled = idle && hasSafe;
+            _diagDefinitiveRepairBtn.Enabled = idle;
             _diagDryRunBtn.Enabled = idle && hasSafe;
             _diagFixSelectedBtn.Enabled = idle && _diagAllFindings.Any(f => f.Selected && f.CanAutoFix);
-            _diagExportBtn.Enabled = idle && _diagLastReport != null;
+            _diagExportBtn.Enabled = idle && (_diagLastReport != null || _diagLastEssentials != null || _diagLastFleetReport != null);
+            _diagFleetScanBtn.Enabled = idle;
+            _diagEssentialsBtn.Enabled = idle;
             _diagRollbackBtn.Enabled = idle && RollbackManager.GetLatestRestorableSnapshot() != null;
             FaultFinding sel = _diagFaultList != null ? _diagFaultList.SelectedFinding : null;
             _diagFixSingleBtn.Enabled = idle && sel != null && sel.CanAutoFix;
@@ -965,7 +1072,7 @@ namespace Optimizer {
             y += Math.Max(Draw.SI(20), sh) + Draw.SI(10);
 
             int bh = Draw.SI(34), bgap = Draw.SI(8);
-            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn };
+            FluentButton[] buttons = { _diagScanBtn, _diagFastScanBtn, _diagAutoFixBtn, _diagDefinitiveRepairBtn, _diagDryRunBtn, _diagFixSelectedBtn, _diagRollbackBtn, _diagExportBtn, _diagWebServerBtn, _diagFleetScanBtn, _diagEssentialsBtn };
             int bx = pad;
             foreach (FluentButton b in buttons)
             {

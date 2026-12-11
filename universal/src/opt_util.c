@@ -251,6 +251,45 @@ int opt_is_safe_ident(const char *s)
     return len > 0;
 }
 
+int opt_is_safe_header_token(const char *s)
+{
+    size_t len = 0;
+    const char *p = s;
+    if (!s || !*s) return 0;
+    for (; *p; p++, len++) {
+        unsigned char c = (unsigned char)*p;
+        if (c <= 0x20 || c >= 0x7F) return 0;
+        if (len >= 256) return 0;
+    }
+    return len > 0;
+}
+
+char *opt_strtok_r(char *str, const char *delim, char **saveptr)
+{
+    char *start;
+    char *end;
+    if (!delim || !saveptr) return NULL;
+    start = str ? str : *saveptr;
+    if (!start) return NULL;
+
+    /* Skip leading delimiters */
+    while (*start && strchr(delim, *start) != NULL) start++;
+    if (*start == '\0') {
+        *saveptr = NULL;
+        return NULL;
+    }
+
+    end = start;
+    while (*end && strchr(delim, *end) == NULL) end++;
+    if (*end == '\0') {
+        *saveptr = NULL;
+    } else {
+        *end = '\0';
+        *saveptr = end + 1;
+    }
+    return start;
+}
+
 int opt_is_safe_path(const char *s)
 {
     const char *p = s;

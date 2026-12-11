@@ -219,9 +219,11 @@ int opt_is_valid_ipv4(const char *s);
 int opt_is_valid_ipv6(const char *s);
 int opt_is_valid_ip(const char *s);
 int opt_is_safe_ident(const char *s);
+int opt_is_safe_header_token(const char *s);
 int opt_is_safe_path(const char *s);
 int opt_is_safe_ssh_target(const char *s);
 int opt_parse_http_url(const char *url, OptParsedUrl *out);
+char *opt_strtok_r(char *str, const char *delim, char **saveptr);
 void opt_shell_quote_posix(const char *src, char *dst, size_t dst_cap);
 uint64_t opt_now_ms(void);
 void opt_sleep_ms(uint64_t ms);
@@ -243,6 +245,7 @@ int opt_file_exists(const char *path);
 /* Diagnostics & Rollback (opt_diag.c) */
 void opt_diag_scan(const OptPlatformInfo *info, const OptScanOptions *opts, OptDiagReport *report);
 int opt_diag_autofix(const OptPlatformInfo *info, OptDiagReport *report, int dry_run);
+int opt_diag_definitive_repair(const OptPlatformInfo *info, OptDiagReport *after_report, int include_moderate, int dry_run, int fast_mode, OptDiagDiff *out_diff, int *out_before_score);
 void opt_diag_diff(const OptDiagReport *baseline, const OptDiagReport *current, OptDiagDiff *diff);
 void opt_diag_format_json(const OptPlatformInfo *info, const OptDiagReport *report, OptBuf *out);
 void opt_diag_format_markdown(const OptPlatformInfo *info, const OptDiagReport *report, OptBuf *out);
@@ -273,7 +276,8 @@ int opt_cmd_locks(const OptPlatformInfo *info, int argc, char **argv, int as_jso
 int opt_cmd_ping(const OptPlatformInfo *info, int argc, char **argv, int as_json);
 int opt_cmd_apply(const OptPlatformInfo *info, const char *template_path, int as_json, int dry_run);
 void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, int as_json, OptBuf *out);
-int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int as_json);
+void opt_essentials_format_ex(const OptPlatformInfo *info, const char *target_os, int missing_only, int as_json, OptBuf *out);
+int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int missing_only, int as_json);
 
 /* Interactive ANSI TUI (opt_tui.c) */
 int opt_run_tui(const OptPlatformInfo *info);

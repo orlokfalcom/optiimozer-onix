@@ -11,6 +11,7 @@ static void print_usage(void)
     printf("  hardware                 Show CPU, RAM, storage & process handle metrics\n");
     printf("  diagnose                 Run parallel failure-detection probes\n");
     printf("  autofix                  Run diagnostics and automatically fix safe issues\n");
+    printf("  repair                   Run closed-loop definitive full repair + verification re-scan\n");
     printf("  hosts [list|check|add|block]   Inspect or edit system hosts file\n");
     printf("  dns [status|flush|set]   Check latency, flush cache, or set DNS\n");
     printf("  services [status|restart] <name>  Query or restart system service\n");
@@ -39,6 +40,7 @@ static void print_usage(void)
     printf("  --nodes=<url1,url2>      Comma-separated HTTP agent URLs for 'fleet'\n");
     printf("  --ssh=<u@h1,u@h2>        Comma-separated SSH agent targets for 'fleet'\n");
     printf("  --os=<family>            Target OS profile for 'essentials' (auto, linux, macos, bsd, windows, dos)\n");
+    printf("  --missing-only           Show only missing needed apps in 'essentials'\n");
     printf("  --host=127.0.0.1         Bind address for 'serve' (0.0.0.0 auto-enables --auth)\n");
     printf("  --port=8787              TCP port for 'serve'\n");
     printf("  --auth                   Enable 192-bit CSPRNG ephemeral bearer token on 'serve'\n");
@@ -49,7 +51,7 @@ static void print_usage(void)
 int main(int argc, char **argv)
 {
     OptPlatformInfo info;
-    int as_json = 0, dry_run = 0, fast_mode = 0, parallel = 0, port = 8787, require_auth = 0;
+    int as_json = 0, dry_run = 0, fast_mode = 0, parallel = 0, port = 8787, require_auth = 0, missing_only = 0;
     int watch_interval = 30, watch_cycles = 0, watch_threshold = 85, watch_autofix = 0;
     const char *export_path = NULL;
     const char *bind_host = "127.0.0.1";
@@ -69,6 +71,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--fast") == 0) fast_mode = 1;
         else if (strcmp(a, "--auth") == 0) require_auth = 1;
         else if (strcmp(a, "--autofix") == 0) watch_autofix = 1;
+        else if (strcmp(a, "--missing-only") == 0) missing_only = 1;
         else if (strncmp(a, "--token=", 8) == 0) { auth_token = a + 8; require_auth = 1; }
         else if (strncmp(a, "--parallel=", 11) == 0) parallel = atoi(a + 11);
         else if (strncmp(a, "--interval=", 11) == 0) watch_interval = atoi(a + 11);
@@ -101,6 +104,35 @@ int main(int argc, char **argv)
         if (strcmp(cmd, "info") == 0) return opt_cmd_info(&info, as_json);
         if (strcmp(cmd, "capabilities") == 0) return opt_cmd_capabilities(&info, as_json);
         if (strcmp(cmd, "hardware") == 0) return opt_cmd_hardware(&info, as_json);
+
+        if (strcmp(cmd, "repair") == 0) {
+            OptDiagReport after;
+            OptDiagDiff diff;
+            int before_score = 100;
+            int repaired = opt_diag_definitive_repair(&info, &after, 1, dry_run, fast_mode, &diff, &before_score);
+            if (export_path && *export_path) {
+                opt_diag_export(&info, &after, export_path);
+            }
+            if (as_json) {
+                char *jbuf = (char *)malloc(131072);
+                if (!jbuf) return 1;
+                {
+                    OptBuf b;
+                    opt_buf_init(&b, jbuf, 131072);
+                    opt_buf_appendf(&b, "{\"dryRun\":%s,\"beforeScore\":%d,\"afterScore\":%d,\"scoreDelta\":%d,\"repairedCount\":%d,\"verifiedResolved\":%d,\"report\":",
+                        dry_run ? "true" : "false", before_score, after.health_score, after.health_score - before_score, repaired, diff.resolved_count);
+                    opt_diag_format_json(&info, &after, &b);
+                    opt_buf_append_str(&b, "}");
+                    puts(b.data);
+                }
+                free(jbuf);
+            } else {
+                printf("Definitive Repair (%s): Score %d -> %d (%+d) | Repaired: %d | Verified Resolved: %d | Remaining: %d\n",
+                    dry_run ? "dry-run" : "live", before_score, after.health_score, after.health_score - before_score,
+                    repaired, diff.resolved_count, after.finding_count);
+            }
+            return 0;
+        }
 
         if (strcmp(cmd, "diagnose") == 0 || strcmp(cmd, "autofix") == 0) {
             OptScanOptions opts;
@@ -152,7 +184,7 @@ int main(int argc, char **argv)
         if (strcmp(cmd, "locks") == 0) return opt_cmd_locks(&info, pos_count - 1, pos_args + 1, as_json);
         if (strcmp(cmd, "ping") == 0) return opt_cmd_ping(&info, pos_count - 1, pos_args + 1, as_json);
         if (strcmp(cmd, "apply") == 0) return opt_cmd_apply(&info, pos_count > 1 ? pos_args[1] : NULL, as_json, dry_run);
-        if (strcmp(cmd, "essentials") == 0) return opt_cmd_essentials(&info, target_os, as_json);
+        if (strcmp(cmd, "essentials") == 0) return opt_cmd_essentials(&info, target_os, missing_only, as_json);
 
         if (strcmp(cmd, "rollback") == 0) {
             const char *sub = (pos_count > 1) ? pos_args[1] : "list";

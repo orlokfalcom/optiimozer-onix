@@ -42,7 +42,7 @@ static void add_finding(OptFinding *arr, int *count, int max_out,
 int opt_hosts_line_valid(const char *line)
 {
     char buf[512];
-    char *hash, *p, *tok;
+    char *hash, *p, *tok, *save = NULL;
     int tok_count = 0;
 
     if (!line) return 1;
@@ -54,7 +54,7 @@ int opt_hosts_line_valid(const char *line)
     while (*p && isspace((unsigned char)*p)) p++;
     if (*p == '\0') return 1;
 
-    tok = strtok(p, " \t\r\n");
+    tok = opt_strtok_r(p, " \t\r\n", &save);
     while (tok) {
         if (tok_count == 0) {
             if (!opt_is_valid_ip(tok)) return 0;
@@ -65,7 +65,7 @@ int opt_hosts_line_valid(const char *line)
             }
         }
         tok_count++;
-        tok = strtok(NULL, " \t\r\n");
+        tok = opt_strtok_r(NULL, " \t\r\n", &save);
     }
     return tok_count >= 2;
 }
@@ -294,29 +294,32 @@ static void probe_env_path(const OptPlatformInfo *info, OptFinding *out, int *cn
     sep_str[0] = info->path_sep;
     sep_str[1] = '\0';
 
-    tok = strtok(copy, sep_str);
-    while (tok) {
-        int i, is_dup = 0;
-        while (*tok == ' ') tok++;
-        if (strcmp(tok, ".") == 0 || strcmp(tok, "./") == 0 || strcmp(tok, ".\\") == 0) {
-            has_dot = 1;
-        } else if (*tok) {
-            for (i = 0; i < seen_count; i++) {
-                int eq = info->case_sensitive ? (strcmp(seen[i], tok) == 0) : (opt_str_icmp(seen[i], tok) == 0);
-                if (eq) { is_dup = 1; break; }
-            }
-            if (is_dup) {
-                dup_count++;
-                if (!sample[0]) opt_str_copy(sample, sizeof(sample), tok);
-            } else if (seen_count < 128) {
-                opt_str_copy(seen[seen_count++], sizeof(seen[0]), tok);
-                if (!strchr(tok, '%') && !strchr(tok, '$') && (info->capabilities & OPT_CAP_EXEC) && !opt_dir_exists(tok)) {
-                    missing_count++;
+    {
+        char *save = NULL;
+        tok = opt_strtok_r(copy, sep_str, &save);
+        while (tok) {
+            int i, is_dup = 0;
+            while (*tok == ' ') tok++;
+            if (strcmp(tok, ".") == 0 || strcmp(tok, "./") == 0 || strcmp(tok, ".\\") == 0) {
+                has_dot = 1;
+            } else if (*tok) {
+                for (i = 0; i < seen_count; i++) {
+                    int eq = info->case_sensitive ? (strcmp(seen[i], tok) == 0) : (opt_str_icmp(seen[i], tok) == 0);
+                    if (eq) { is_dup = 1; break; }
+                }
+                if (is_dup) {
+                    dup_count++;
                     if (!sample[0]) opt_str_copy(sample, sizeof(sample), tok);
+                } else if (seen_count < 128) {
+                    opt_str_copy(seen[seen_count++], sizeof(seen[0]), tok);
+                    if (!strchr(tok, '%') && !strchr(tok, '$') && (info->capabilities & OPT_CAP_EXEC) && !opt_dir_exists(tok)) {
+                        missing_count++;
+                        if (!sample[0]) opt_str_copy(sample, sizeof(sample), tok);
+                    }
                 }
             }
+            tok = opt_strtok_r(NULL, sep_str, &save);
         }
-        tok = strtok(NULL, sep_str);
     }
 
     if (has_dot) {
@@ -463,8 +466,9 @@ static void probe_posix_inodes(const OptPlatformInfo *info, OptFinding *out, int
     int rc = -1;
     (void)info;
     if (opt_run_command("df -Pi 2>/dev/null", cmd_out, sizeof(cmd_out), &rc) && rc == 0) {
-        char *line = strtok(cmd_out, "\n");
-        line = strtok(NULL, "\n"); /* skip header */
+        char *save = NULL;
+        char *line = opt_strtok_r(cmd_out, "\n", &save);
+        line = opt_strtok_r(NULL, "\n", &save); /* skip header */
         while (line) {
             char fs[128], pct_str[32], mnt[128];
             unsigned long tot, used, avail;
@@ -480,7 +484,7 @@ static void probe_posix_inodes(const OptPlatformInfo *info, OptFinding *out, int
                     break;
                 }
             }
-            line = strtok(NULL, "\n");
+            line = opt_strtok_r(NULL, "\n", &save);
         }
     }
 }
@@ -747,10 +751,21 @@ static void probe_hosts_lock(const OptPlatformInfo *info, OptFinding *out, int *
 static void probe_clock_sanity(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
 {
     time_t now = time(NULL);
-    struct tm *lt = localtime(&now);
+    struct tm tm_buf;
+    int tm_ok = 0;
     (void)info;
-    if (lt) {
-        int year = lt->tm_year + 1900;
+#if OPT_TIER_WIN32
+    tm_ok = (localtime_s(&tm_buf, &now) == 0);
+#elif OPT_TIER_POSIX
+    tm_ok = (localtime_r(&now, &tm_buf) != NULL);
+#else
+    {
+        struct tm *lt = localtime(&now);
+        if (lt) { tm_buf = *lt; tm_ok = 1; }
+    }
+#endif
+    if (tm_ok) {
+        int year = tm_buf.tm_year + 1900;
         if (year < 2024 || year > 2040) {
             char ev[96];
             snprintf(ev, sizeof(ev), "Detected system year: %d", year);
@@ -904,6 +919,98 @@ static void probe_posix_lib_symlinks(const OptPlatformInfo *info, OptFinding *ou
 }
 #endif
 
+static void probe_missing_sysfiles(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    if (!info) return;
+#if OPT_TIER_WIN32
+    {
+        const char *sysroot = getenv("SystemRoot");
+        static const char *bins[] = { "cmd.exe", "svchost.exe", "dism.exe", "sfc.exe", "netsh.exe", "ws2_32.dll", "kernel32.dll", NULL };
+        char missing[256] = {0}, full[320];
+        int i, mcnt = 0;
+        if (sysroot && *sysroot) {
+            for (i = 0; bins[i] != NULL; i++) {
+                snprintf(full, sizeof(full), "%s\\System32\\%s", sysroot, bins[i]);
+                if (!opt_file_exists(full)) {
+                    if (mcnt > 0) strncat(missing, ", ", sizeof(missing) - strlen(missing) - 1);
+                    strncat(missing, bins[i], sizeof(missing) - strlen(missing) - 1);
+                    mcnt++;
+                }
+            }
+            if (mcnt > 0) {
+                add_finding(out, cnt, max_out, "SYS_MISSING_CRITICAL_BINARIES", "SystemIntegrity", OPT_SEV_CRITICAL, OPT_SAFE_MODERATE,
+                    "Missing critical Windows system binaries",
+                    "Missing OS binaries cause boot errors, broken commands, and application crashes.",
+                    missing,
+                    "Run DISM /Online /Cleanup-Image /RestoreHealth and sfc /scannow.");
+            }
+            snprintf(full, sizeof(full), "%s\\System32\\vcruntime140.dll", sysroot);
+            if (!opt_file_exists(full)) {
+                add_finding(out, cnt, max_out, "SYS_MISSING_VCRUNTIME_DLL", "AppRuntime", OPT_SEV_WARNING, OPT_SAFE_MODERATE,
+                    "Missing Visual C++ runtime (vcruntime140.dll)",
+                    "Native apps fail to launch when vcruntime140.dll is absent.",
+                    full,
+                    "Install Microsoft Visual C++ 2015-2022 Redistributable via winget.");
+            }
+        }
+        if (info->hosts_path[0] && !opt_file_exists(info->hosts_path)) {
+            add_finding(out, cnt, max_out, "SYS_MISSING_HOSTS_FILE", "NetworkAndDns", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                "System hosts file is missing",
+                "Missing hosts file breaks local hostname resolution.",
+                info->hosts_path,
+                "Recreate RFC-compliant system hosts file with localhost loopback.");
+        }
+    }
+#elif OPT_TIER_POSIX
+    {
+        if (!opt_file_exists("/etc/hosts") || !opt_file_exists("/etc/resolv.conf")) {
+            add_finding(out, cnt, max_out, "SYS_MISSING_POSIX_FILES", "PosixSystem", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                "Missing critical POSIX network config (/etc/hosts or /etc/resolv.conf)",
+                "Missing /etc/hosts or /etc/resolv.conf breaks DNS and local networking.",
+                !opt_file_exists("/etc/hosts") ? "/etc/hosts" : "/etc/resolv.conf",
+                "Recreate missing /etc/hosts and /etc/resolv.conf atomically.");
+        }
+    }
+#endif
+}
+
+#if OPT_TIER_WIN32
+static void probe_win_shell_uac(const OptPlatformInfo *info, OptFinding *out, int *cnt, int max_out)
+{
+    HKEY hk = NULL;
+    char buf[512];
+    DWORD sz = sizeof(buf), dw = 0, dwsz = sizeof(dw);
+    (void)info;
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        buf[0] = '\0';
+        if (RegQueryValueExA(hk, "Userinit", NULL, NULL, (LPBYTE)buf, &sz) == ERROR_SUCCESS && buf[0] != '\0') {
+            buf[sizeof(buf) - 1] = '\0';
+            if (!opt_str_istr(buf, "userinit.exe")) {
+                add_finding(out, cnt, max_out, "REG_WINLOGON_USERINIT_CORRUPT", "RegistryAndShell", OPT_SEV_CRITICAL, OPT_SAFE_AUTO,
+                    "Corrupted Winlogon Userinit value (sign-in loop risk)",
+                    "Missing userinit.exe in Winlogon causes immediate logoff loops on Windows login.",
+                    buf,
+                    "Restore default Winlogon Userinit path.");
+            }
+        }
+        RegCloseKey(hk);
+    }
+
+    hk = NULL;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\W32Time", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "Start", NULL, NULL, (LPBYTE)&dw, &dwsz) == ERROR_SUCCESS && dw == 4) {
+            add_finding(out, cnt, max_out, "SVC_W32TIME_DISABLED", "WindowsServices", OPT_SEV_WARNING, OPT_SAFE_AUTO,
+                "Windows Time service (W32Time) is disabled",
+                "Clock drift breaks HTTPS/TLS certificates and Windows Update.",
+                "HKLM\\...\\Services\\W32Time\\Start = 4",
+                "Re-enable W32Time and trigger NTP synchronization.");
+        }
+        RegCloseKey(hk);
+    }
+}
+#endif
+
 /* Heavy probes placed first to maximize I/O overlap in parallel batches */
 static const OptProbeDef g_probes[] = {
 #if OPT_TIER_WIN32
@@ -914,6 +1021,7 @@ static const OptProbeDef g_probes[] = {
 #endif
     { "UNI_DNS", "DNS Resolution & Latency", OPT_CAP_DNS, 1, probe_dns_latency },
     { "UNI_STORAGE", "Disk Space & RAM Pressure", OPT_CAP_FILESYSTEM, 1, probe_storage_ram },
+    { "UNI_MISSING_SYS", "Missing & Corrupted Critical System Files", OPT_CAP_FILESYSTEM, 0, probe_missing_sysfiles },
     { "UNI_HOSTS", "Hosts File Token Integrity", OPT_CAP_HOSTS, 0, probe_hosts },
     { "UNI_HOSTS_LOCK", "Hosts File Read-Only Write Lock", OPT_CAP_HOSTS, 0, probe_hosts_lock },
     { "UNI_LOOPBACK", "Localhost Loopback Integrity", OPT_CAP_DNS, 0, probe_loopback_integrity },
@@ -936,6 +1044,7 @@ static const OptProbeDef g_probes[] = {
     { "WIN_PROXY", "Windows System Proxy Health", OPT_CAP_REGISTRY, 0, probe_win_proxy },
     { "WIN_TLS", "Windows SCHANNEL TLS 1.2 Hardening", OPT_CAP_REGISTRY, 0, probe_win_tls_hardening },
     { "WIN_REG_CONF", "Windows Registry Associations & AppInit Conflicts", OPT_CAP_REGISTRY, 0, probe_win_reg_conflicts },
+    { "WIN_SHELL_UAC", "Windows Shell Userinit & Time Sync Integrity", OPT_CAP_REGISTRY, 0, probe_win_shell_uac },
 #endif
     { NULL, NULL, 0, 0, NULL }
 };
@@ -1296,6 +1405,86 @@ static int apply_safe_fix(const OptPlatformInfo *info, OptFinding *f)
     }
 #endif
 
+    if (strcmp(f->rule_id, "SYS_MISSING_HOSTS_FILE") == 0 && info && info->hosts_path[0]) {
+        const char *def_hosts = "# Restored by Optimizer Universal Definitive Repair\n127.0.0.1 localhost\n::1 localhost\n";
+        if (opt_write_file_atomic(info->hosts_path, def_hosts, strlen(def_hosts))) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Recreated clean system hosts file.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to recreate hosts file (admin/root required).");
+        return 0;
+    }
+
+#if OPT_TIER_POSIX
+    if (strcmp(f->rule_id, "SYS_MISSING_POSIX_FILES") == 0) {
+        int restored = 0;
+        if (!opt_file_exists("/etc/hosts")) {
+            const char *h = "127.0.0.1 localhost\n::1 localhost\n";
+            if (opt_write_file_atomic("/etc/hosts", h, strlen(h))) restored++;
+        }
+        if (!opt_file_exists("/etc/resolv.conf")) {
+            const char *r = "nameserver 1.1.1.1\nnameserver 9.9.9.9\n";
+            if (opt_write_file_atomic("/etc/resolv.conf", r, strlen(r))) restored++;
+        }
+        if (restored > 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Recreated missing POSIX /etc/hosts or /etc/resolv.conf.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Root required to recreate /etc/hosts or /etc/resolv.conf.");
+        return 0;
+    }
+#endif
+
+#if OPT_TIER_WIN32
+    if (strcmp(f->rule_id, "REG_WINLOGON_USERINIT_CORRUPT") == 0) {
+        HKEY hk = NULL;
+        const char *def_ui = "C:\\Windows\\system32\\userinit.exe,";
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+            LSTATUS st = RegSetValueExA(hk, "Userinit", 0, REG_SZ, (const BYTE *)def_ui, (DWORD)(strlen(def_ui) + 1));
+            RegCloseKey(hk);
+            if (st == ERROR_SUCCESS) {
+                opt_str_copy(f->fix_result, sizeof(f->fix_result), "Restored default Winlogon Userinit.");
+                return 1;
+            }
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to update Winlogon Userinit.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "SVC_W32TIME_DISABLED") == 0) {
+        char out[256];
+        int rc = -1;
+        if (opt_run_command("sc config W32Time start= auto && net start W32Time 2>&1", out, sizeof(out), &rc) && rc == 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Re-enabled and started W32Time.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "Failed to re-enable W32Time.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "SYS_MISSING_CRITICAL_BINARIES") == 0 || strcmp(f->rule_id, "SYS_DISM_CORRUPTION") == 0) {
+        char out[256];
+        int rc = -1;
+        if (opt_run_command("dism.exe /Online /Cleanup-Image /RestoreHealth && sfc /scannow 2>&1", out, sizeof(out), &rc) && rc == 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Completed DISM RestoreHealth + SFC /scannow.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "DISM/SFC requires elevated Administrator privileges.");
+        return 0;
+    }
+
+    if (strcmp(f->rule_id, "SYS_MISSING_VCRUNTIME_DLL") == 0) {
+        char out[256];
+        int rc = -1;
+        if (opt_run_command("winget install --id Microsoft.VCRedist.2015+.x64 --exact --accept-package-agreements --accept-source-agreements 2>&1", out, sizeof(out), &rc) && rc == 0) {
+            opt_str_copy(f->fix_result, sizeof(f->fix_result), "Installed Visual C++ 2015-2022 Redistributable.");
+            return 1;
+        }
+        opt_str_copy(f->fix_result, sizeof(f->fix_result), "winget VCRedist install failed.");
+        return 0;
+    }
+#endif
+
     opt_str_copy(f->fix_result, sizeof(f->fix_result), "No automatic handler for this rule in current mode.");
     return 0;
 }
@@ -1322,6 +1511,54 @@ int opt_diag_autofix(const OptPlatformInfo *info, OptDiagReport *report, int dry
     }
     recalc_report_stats(report);
     return fixed;
+}
+
+int opt_diag_definitive_repair(const OptPlatformInfo *info, OptDiagReport *after_report, int include_moderate, int dry_run, int fast_mode, OptDiagDiff *out_diff, int *out_before_score)
+{
+    OptScanOptions opts;
+    OptDiagReport before;
+    int i, repaired = 0;
+
+    if (!info || !after_report) return 0;
+    opts.fast_mode = fast_mode;
+    opts.dry_run = dry_run;
+    opts.max_workers = 4;
+
+    /* Phase 1: Full deep scan */
+    opt_diag_scan(info, &opts, &before);
+    if (out_before_score) *out_before_score = before.health_score;
+
+    /* Phase 2: Repair all SafeAuto + Moderate (if requested) findings */
+    for (i = 0; i < before.finding_count; i++) {
+        OptFinding *f = &before.findings[i];
+        if (f->status == OPT_STATUS_FIXED) continue;
+        if (f->safety == OPT_SAFE_MANUAL) continue;
+        if (f->safety == OPT_SAFE_MODERATE && !include_moderate) continue;
+
+        if (dry_run) {
+            f->status = OPT_STATUS_SIMULATED;
+            snprintf(f->fix_result, sizeof(f->fix_result), "[DRY-RUN DEFINITIVE] Would apply: %.190s", f->action);
+            repaired++;
+        } else {
+            if (apply_safe_fix(info, f)) {
+                f->status = OPT_STATUS_FIXED;
+                repaired++;
+            } else {
+                f->status = OPT_STATUS_FAILED;
+            }
+        }
+    }
+    recalc_report_stats(&before);
+
+    /* Phase 3: Closed-loop verification re-scan */
+    if (dry_run) {
+        *after_report = before;
+        if (out_diff) memset(out_diff, 0, sizeof(*out_diff));
+    } else {
+        opt_diag_scan(info, &opts, after_report);
+        if (out_diff) opt_diag_diff(&before, after_report, out_diff);
+    }
+    return repaired;
 }
 
 static const char *sev_str(OptSeverity s)

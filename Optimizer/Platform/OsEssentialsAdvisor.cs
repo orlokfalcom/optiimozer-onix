@@ -45,6 +45,31 @@ namespace Optimizer {
         public List<OsEssentialApp> Apps { get; set; } = new List<OsEssentialApp>();
     }
 
+    public sealed class NeededAppRecommendation {
+        public string FeedTag { get; set; }
+        public string Name { get; set; }
+        public string Category { get; set; }
+        public EssentialPriority Priority { get; set; }
+        public string Reason { get; set; }
+        public bool Installed { get; set; }
+        public string DetectedVia { get; set; }
+    }
+
+    public sealed class AutoDetectAppsResult {
+        public DateTime GeneratedAt { get; set; }
+        public string PlatformFamily { get; set; }
+        public string OsVersion { get; set; }
+        public bool Is64BitOs { get; set; }
+        public string PackageManager { get; set; }
+        public int TotalChecked { get; set; }
+        public int AlreadyInstalledCount { get; set; }
+        public int NeededFeedCount { get; set; }
+        public int MissingSystemRuntimeCount { get; set; }
+        public List<string> RecommendedFeedTags { get; set; } = new List<string>();
+        public List<NeededAppRecommendation> Recommendations { get; set; } = new List<NeededAppRecommendation>();
+        public List<OsEssentialApp> MissingSystemEssentials { get; set; } = new List<OsEssentialApp>();
+    }
+
     /// <summary>
     /// Universal OS Inspector & Essential Software Advisor.
     /// Reads ANY operating system (Windows, Linux, macOS, FreeBSD, OpenBSD, NetBSD, Solaris, AIX,
@@ -70,6 +95,239 @@ namespace Optimizer {
         {
             PlatformInfo info = PlatformManager.Current;
             return AnalyzeOs(info.Family, info, liveProbe: true);
+        }
+
+        /// <summary>
+        /// Automatically inspects the running operating system, installed DLLs, runtimes,
+        /// registry keys, and utilities to identify every app needed for full, optimal operation.
+        /// Maps missing requirements directly to feed.json AppCard tags + OS-level runtimes.
+        /// </summary>
+        internal static AutoDetectAppsResult AutoDetectNeededApps(IEnumerable<string> availableFeedTags = null)
+        {
+            PlatformInfo info = PlatformManager.Current;
+            HashSet<string> tagSet = availableFeedTags != null
+                ? new HashSet<string>(availableFeedTags.Where(t => !string.IsNullOrWhiteSpace(t)), StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            List<NeededAppRecommendation> recs = new List<NeededAppRecommendation>();
+            if (PlatformManager.IsWindows)
+            {
+                string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+
+                // 1. Visual C++ 2015-2022 Redistributable (Critical native runtime)
+                bool hasVc = File.Exists(Path.Combine(sys32, "vcruntime140.dll")) && File.Exists(Path.Combine(sys32, "msvcp140.dll"));
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cVCPP",
+                    Name = "Visual C++ Redist",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Critical,
+                    Reason = "Essential C++ runtime (vcruntime140.dll / msvcp140.dll) required by native Windows apps, drivers, and games.",
+                    Installed = hasVc,
+                    DetectedVia = hasVc ? "System32 DLLs present" : "Missing vcruntime140.dll / msvcp140.dll"
+                });
+
+                // 2. DirectX End-User Runtimes (Critical graphics/audio/gaming DLLs)
+                bool hasDx = File.Exists(Path.Combine(sys32, "d3dx9_43.dll")) || File.Exists(Path.Combine(sys32, "xinput1_3.dll"));
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cDX",
+                    Name = "DirectX",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Critical,
+                    Reason = "Legacy DirectX 9/10/11 & XInput runtime libraries required by games, multimedia editors, and 3D software.",
+                    Installed = hasDx,
+                    DetectedVia = hasDx ? "DirectX runtime DLLs present" : "Missing d3dx9_43.dll / xinput1_3.dll"
+                });
+
+                // 3. .NET Framework 4.8 (Critical managed runtime)
+                bool hasNet48 = CheckDotNet48Installed();
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cNF48",
+                    Name = ".NET Framework 4.8",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Critical,
+                    Reason = "Core Windows .NET 4.8 runtime required by system utilities and desktop software.",
+                    Installed = hasNet48,
+                    DetectedVia = hasNet48 ? "Registry NDP v4 Release >= 528040" : "Older or missing .NET 4.8"
+                });
+
+                // 4. .NET Framework 3.5 (Legacy compatibility runtime)
+                bool hasNet35 = CheckDotNet35Installed();
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cNF35",
+                    Name = ".NET Framework 3.5",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Recommended,
+                    Reason = "Required by legacy hardware control panels, industrial utilities, and older Windows applications.",
+                    Installed = hasNet35,
+                    DetectedVia = hasNet35 ? "Registry NDP v3.5 installed" : "Not enabled/installed"
+                });
+
+                // 5. Archiver (7-Zip / WinRAR / PeaZip)
+                string archiverMatch = FindExecutableInPath("7z")
+                    ?? FindExistingPath(new[] { @"%ProgramFiles%\7-Zip\7z.exe", @"%ProgramFiles%\WinRAR\WinRAR.exe", @"%ProgramFiles%\PeaZip\peazip.exe" })
+                    ?? FindWindowsUninstallDisplayName(new[] { "7-Zip", "WinRAR", "PeaZip" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "c7zip",
+                    Name = "7-zip",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Recommended,
+                    Reason = "High-efficiency archive manager for .7z, .zip, .rar, .tar.gz, and system recovery backups.",
+                    Installed = !string.IsNullOrEmpty(archiverMatch),
+                    DetectedVia = !string.IsNullOrEmpty(archiverMatch) ? archiverMatch : "No dedicated archiver detected"
+                });
+
+                // 6. Universal Media Player & Codecs (VLC / PotPlayer / MPC / mpv)
+                string mediaMatch = FindExistingPath(new[] { @"%ProgramFiles%\VideoLAN\VLC\vlc.exe", @"%ProgramFiles(x86)%\VideoLAN\VLC\vlc.exe", @"%ProgramFiles%\DAUM\PotPlayer\PotPlayerMini64.exe" })
+                    ?? FindWindowsUninstallDisplayName(new[] { "VLC media player", "PotPlayer", "MPC-HC", "K-Lite Codec" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cVLC",
+                    Name = "VLC Media Player",
+                    Category = "GraphicsSound",
+                    Priority = EssentialPriority.Recommended,
+                    Reason = "Plays all video/audio formats and codecs natively without external codec dependency errors.",
+                    Installed = !string.IsNullOrEmpty(mediaMatch),
+                    DetectedVia = !string.IsNullOrEmpty(mediaMatch) ? mediaMatch : "No universal media player detected"
+                });
+
+                // 7. Fast PDF Reader (SumatraPDF / Adobe / Foxit)
+                string pdfMatch = FindExistingPath(new[] { @"%LocalAppData%\SumatraPDF\SumatraPDF.exe", @"%ProgramFiles%\SumatraPDF\SumatraPDF.exe" })
+                    ?? FindWindowsUninstallDisplayName(new[] { "SumatraPDF", "Adobe Acrobat", "Adobe Reader", "Foxit PDF", "Foxit Reader" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cSumatra",
+                    Name = "SumatraPDF",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Recommended,
+                    Reason = "Ultra-lightweight instant PDF/eBook/document viewer with minimal RAM footprint.",
+                    Installed = !string.IsNullOrEmpty(pdfMatch),
+                    DetectedVia = !string.IsNullOrEmpty(pdfMatch) ? pdfMatch : "No dedicated PDF reader detected"
+                });
+
+                // 8. Independent Modern Web Browser (Firefox / Chrome / Brave / Vivaldi / Opera)
+                string browserMatch = FindExistingPath(new[]
+                    {
+                        @"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+                        @"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+                        @"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+                        @"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"
+                    })
+                    ?? FindWindowsUninstallDisplayName(new[] { "Mozilla Firefox", "Google Chrome", "Brave", "Vivaldi", "Opera" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cFirefox",
+                    Name = "Mozilla Firefox",
+                    Category = "Internet",
+                    Priority = EssentialPriority.Recommended,
+                    Reason = "Independent modern web browser with strong privacy and full standards support.",
+                    Installed = !string.IsNullOrEmpty(browserMatch),
+                    DetectedVia = !string.IsNullOrEmpty(browserMatch) ? browserMatch : "No alternative modern browser detected"
+                });
+
+                // 9. Instant File Indexing & Search (Everything)
+                string searchMatch = FindExistingPath(new[] { @"%ProgramFiles%\Everything\Everything.exe", @"%ProgramFiles(x86)%\Everything\Everything.exe" })
+                    ?? FindWindowsUninstallDisplayName(new[] { "Everything" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cEverything",
+                    Name = "Everything",
+                    Category = "SystemTools",
+                    Priority = EssentialPriority.Optional,
+                    Reason = "Instant NTFS file search replacing slow Windows Search indexing.",
+                    Installed = !string.IsNullOrEmpty(searchMatch),
+                    DetectedVia = !string.IsNullOrEmpty(searchMatch) ? searchMatch : "Not installed"
+                });
+
+                // 10. Fast Text/Config Editor (Notepad++ / VS Code / Sublime)
+                string editorMatch = FindExecutableInPath("code")
+                    ?? FindExistingPath(new[] { @"%ProgramFiles%\Notepad++\notepad++.exe", @"%ProgramFiles(x86)%\Notepad++\notepad++.exe" })
+                    ?? FindWindowsUninstallDisplayName(new[] { "Notepad++", "Visual Studio Code", "VSCodium", "Sublime Text" });
+                recs.Add(new NeededAppRecommendation
+                {
+                    FeedTag = "cNPP",
+                    Name = "Notepad++",
+                    Category = "Coding",
+                    Priority = EssentialPriority.Optional,
+                    Reason = "Fast lightweight editor for logs, JSON templates, hosts, and configuration troubleshooting.",
+                    Installed = !string.IsNullOrEmpty(editorMatch),
+                    DetectedVia = !string.IsNullOrEmpty(editorMatch) ? editorMatch : "No advanced text editor detected"
+                });
+            }
+
+            OsEssentialsReport osReport = AnalyzeCurrentOs();
+            List<OsEssentialApp> missingSys = osReport.Apps
+                .Where(a => !a.Installed && a.Priority != EssentialPriority.Optional)
+                .ToList();
+
+            List<string> neededTags = recs
+                .Where(r => !r.Installed && (tagSet == null || tagSet.Contains(r.FeedTag)))
+                .Select(r => r.FeedTag)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return new AutoDetectAppsResult
+            {
+                GeneratedAt = DateTime.Now,
+                PlatformFamily = info.Family.ToString(),
+                OsVersion = info.OsVersion,
+                Is64BitOs = Environment.Is64BitOperatingSystem,
+                PackageManager = info.PackageManager,
+                TotalChecked = recs.Count,
+                AlreadyInstalledCount = recs.Count(r => r.Installed),
+                NeededFeedCount = neededTags.Count,
+                MissingSystemRuntimeCount = missingSys.Count,
+                RecommendedFeedTags = neededTags,
+                Recommendations = recs,
+                MissingSystemEssentials = missingSys
+            };
+        }
+
+        static string FindExistingPath(string[] candidates)
+        {
+            if (candidates == null) return null;
+            foreach (string raw in candidates)
+            {
+                try
+                {
+                    string expanded = Environment.ExpandEnvironmentVariables(raw);
+                    if (File.Exists(expanded) || Directory.Exists(expanded)) return expanded;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        static bool CheckDotNet48Installed()
+        {
+            try
+            {
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full", false))
+                {
+                    object rel = rk != null ? rk.GetValue("Release") : null;
+                    if (rel != null && Convert.ToInt32(rel, CultureInfo.InvariantCulture) >= 528040) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static bool CheckDotNet35Installed()
+        {
+            try
+            {
+                using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5", false))
+                {
+                    object inst = rk != null ? rk.GetValue("Install") : null;
+                    if (inst != null && Convert.ToInt32(inst, CultureInfo.InvariantCulture) == 1) return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         internal static OsEssentialsReport AnalyzeOsFamily(string familyName)

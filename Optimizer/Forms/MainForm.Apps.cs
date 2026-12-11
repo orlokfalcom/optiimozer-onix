@@ -1,8 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Optimizer {
@@ -15,7 +18,10 @@ namespace Optimizer {
         LinkLabel[] _appsCatToggles;
         TextBox _appsSearch;
         FluentLabel _appsSelected, _appsNoMatch, _appsError;
-        LinkLabel _appsClear;
+        FluentButton _appsAutoDetectBtn;
+        LinkLabel _appsClear, _appsOnlyNeeded;
+        HashSet<string> _appsAutoDetectedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool _appsFilterNeededOnly, _appsAutoDetecting;
         int _appsTileW;
         bool _appsLayingOut, _appsBulk;
 
@@ -65,11 +71,32 @@ namespace Optimizer {
             Reparent(appsTitle, appsTab);
             Reparent(btnGetFeed, appsTab);
 
+            _appsAutoDetectBtn = new FluentButton
+            {
+                Kind = ButtonKind.Primary,
+                Font = Typography.Get(9.5f, Typography.Weight.Regular),
+                Text = T("appsAutoDetect", "Auto-Detect Needed")
+            };
+            _appsAutoDetectBtn.Click += async (s, e) => await RunAppsAutoDetectAsync();
+            appsTab.Controls.Add(_appsAutoDetectBtn);
+
             _appsSearch = new TextBox { Font = Typography.Get(10f, Typography.Weight.Regular) };
             appsTab.Controls.Add(_appsSearch);
             _appsSelected = NewLabel(appsTab, 9.5f, Typography.Weight.Semibold, LabelTone.Secondary);
+            _appsOnlyNeeded = NewLink(appsTab);
+            _appsOnlyNeeded.Visible = false;
+            _appsOnlyNeeded.LinkClicked += (s, e) =>
+            {
+                _appsFilterNeededOnly = !_appsFilterNeededOnly;
+                ApplyAppsFilter();
+            };
             _appsClear = NewLink(appsTab);
-            _appsClear.LinkClicked += (s, e) => SetAppsChecked(AllAppTiles(), false);
+            _appsClear.LinkClicked += (s, e) =>
+            {
+                _appsFilterNeededOnly = false;
+                SetAppsChecked(AllAppTiles(), false);
+                ApplyAppsFilter();
+            };
 
             _appsNoMatch = NewLabel(_appsHost, 10f, Typography.Weight.Regular, LabelTone.Secondary);
             _appsNoMatch.TextAlign = ContentAlignment.MiddleCenter;
@@ -117,12 +144,19 @@ namespace Optimizer {
         {
             if (_appsHost == null) return;
             SetCue(_appsSearch, T("appsSearch", "Search apps"));
+            if (_appsAutoDetectBtn != null)
+            {
+                _appsAutoDetectBtn.Text = _appsAutoDetecting
+                    ? T("appsAutoDetecting", "Detecting...")
+                    : T("appsAutoDetect", "Auto-Detect Needed");
+            }
             _appsClear.Text = T("appsClearSelection", "Clear selection");
             _appsNoMatch.Text = T("appsNoMatch", "No apps match your search.");
             if (_modernTips != null)
             {
                 _modernTips.SetToolTip(changeDownDirB, T("appsBrowseFolder", "Choose the download folder"));
                 _modernTips.SetToolTip(btnGetFeed, T("appsRefreshTip", "Download the latest app list"));
+                if (_appsAutoDetectBtn != null) _modernTips.SetToolTip(_appsAutoDetectBtn, T("appsAutoDetectTip", "Automatically inspect the OS and select every missing runtime & app needed for full performance"));
             }
             UpdateAppsSelection();
         }
@@ -143,6 +177,8 @@ namespace Optimizer {
 
             foreach (AppCard card in AllAppTiles()) card.Enabled = enabled;
             if (_appsClear != null) _appsClear.Enabled = enabled;
+            if (_appsAutoDetectBtn != null) _appsAutoDetectBtn.Enabled = enabled;
+            if (_appsOnlyNeeded != null) _appsOnlyNeeded.Enabled = enabled;
 
             if (_appsCatToggles != null)
             {
@@ -152,8 +188,146 @@ namespace Optimizer {
 
         bool AppMatches(AppCard card)
         {
+            if (_appsFilterNeededOnly && _appsAutoDetectedTags.Count > 0)
+            {
+                if (string.IsNullOrEmpty(card.appTitle.Name) || !_appsAutoDetectedTags.Contains(card.appTitle.Name))
+                    return false;
+            }
             string q = _appsSearch == null ? string.Empty : _appsSearch.Text.Trim();
             return q.Length == 0 || card.appTitle.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        async Task RunAppsAutoDetectAsync()
+        {
+            if (_appsAutoDetecting) return;
+            _appsAutoDetecting = true;
+            if (_appsAutoDetectBtn != null)
+            {
+                _appsAutoDetectBtn.Enabled = false;
+                _appsAutoDetectBtn.Text = T("appsAutoDetecting", "Detecting...");
+            }
+            txtDownloadStatus.Text = T("appsAutoDetectRunning", "Scanning OS, DLLs, runtimes & installed software to find everything your system needs...");
+            LayoutAppsTab();
+
+            try
+            {
+                // Sync 64/32-bit installer preference automatically with actual OS architecture
+                if (Environment.Is64BitOperatingSystem) c64.Checked = true;
+                else c32.Checked = true;
+
+                List<string> availableTags = AllAppTiles()
+                    .Select(c => c.appTitle.Name)
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .ToList();
+
+                AutoDetectAppsResult res = await Task.Run(() => OsEssentialsAdvisor.AutoDetectNeededApps(availableTags));
+
+                _appsAutoDetectedTags = new HashSet<string>(res.RecommendedFeedTags, StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, NeededAppRecommendation> byTag = res.Recommendations
+                    .Where(r => !string.IsNullOrEmpty(r.FeedTag))
+                    .GroupBy(r => r.FeedTag, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                List<AppCard> toCheck = new List<AppCard>();
+                foreach (AppCard card in AllAppTiles())
+                {
+                    if (!string.IsNullOrEmpty(card.appTitle.Name) && _appsAutoDetectedTags.Contains(card.appTitle.Name))
+                    {
+                        toCheck.Add(card);
+                        if (_modernTips != null && byTag.TryGetValue(card.appTitle.Name, out NeededAppRecommendation rec))
+                        {
+                            _modernTips.SetToolTip(card, "[" + rec.Priority + "] " + rec.Reason);
+                            _modernTips.SetToolTip(card.appTitle, "[" + rec.Priority + "] " + rec.Reason);
+                        }
+                    }
+                }
+
+                SetAppsChecked(AllAppTiles(), false);
+                if (toCheck.Count > 0)
+                {
+                    SetAppsChecked(toCheck, true);
+                    _appsFilterNeededOnly = true;
+                    cAutoInstall.Checked = true;
+                }
+                else
+                {
+                    _appsFilterNeededOnly = false;
+                }
+
+                ApplyAppsFilter();
+
+                txtDownloadStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                    T("appsAutoDetectDone", "Auto-Detect ({0}): {1} catalog app(s) auto-selected + {2} OS runtime(s) missing ({3}/{4} already installed)."),
+                    res.PlatformFamily, res.NeededFeedCount, res.MissingSystemRuntimeCount, res.AlreadyInstalledCount, res.TotalChecked);
+
+                if (res.NeededFeedCount == 0 && res.MissingSystemRuntimeCount == 0)
+                {
+                    FluentMessageBox.Show(
+                        T("appsAutoDetectAllGood", "Your system already has all essential runtimes, codecs, archivers, and core apps installed!"),
+                        "Optimizer Auto-Detect", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    StringBuilder msg = new StringBuilder();
+                    msg.AppendFormat(CultureInfo.InvariantCulture, "Detected OS: {0} ({1})\n\n", res.PlatformFamily, res.Is64BitOs ? "64-bit" : "32-bit");
+                    if (res.NeededFeedCount > 0)
+                    {
+                        msg.AppendFormat(CultureInfo.InvariantCulture, "Auto-selected {0} missing catalog app(s) (ready to click Download):\n", res.NeededFeedCount);
+                        foreach (NeededAppRecommendation r in res.Recommendations.Where(x => !x.Installed && _appsAutoDetectedTags.Contains(x.FeedTag)))
+                        {
+                            msg.AppendFormat(CultureInfo.InvariantCulture, "  • [{0}] {1} — {2}\n", r.Priority, r.Name, r.Reason);
+                        }
+                        msg.AppendLine();
+                    }
+
+                    List<OsEssentialApp> installableSys = res.MissingSystemEssentials
+                        .Where(a => !string.IsNullOrWhiteSpace(a.InstallCommand) && !a.InstallCommand.StartsWith("Manual", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (installableSys.Count > 0)
+                    {
+                        msg.AppendFormat(CultureInfo.InvariantCulture, "Also detected {0} missing OS-level runtime(s)/tool(s) via {1}:\n", installableSys.Count, res.PackageManager);
+                        foreach (OsEssentialApp a in installableSys)
+                        {
+                            msg.AppendFormat(CultureInfo.InvariantCulture, "  • [{0}] {1}\n", a.Priority, a.Name);
+                        }
+                        msg.Append("\nInstall these missing OS runtimes automatically via " + res.PackageManager + " now?");
+
+                        if (FluentMessageBox.Show(msg.ToString(), "Optimizer Auto-Detect", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        {
+                            int okCnt = 0;
+                            foreach (OsEssentialApp app in installableSys)
+                            {
+                                txtDownloadStatus.Text = "Installing " + app.Name + " via " + app.PackageManager + "...";
+                                FixOutcome o = await OsEssentialsAdvisor.InstallEssentialAsync(app, false);
+                                if (o.Succeeded) okCnt++;
+                            }
+                            txtDownloadStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                                "Installed {0}/{1} OS runtime(s) via {2}. Click Download to install the {3} selected catalog app(s).",
+                                okCnt, installableSys.Count, res.PackageManager, res.NeededFeedCount);
+                        }
+                    }
+                    else
+                    {
+                        FluentMessageBox.Show(msg.ToString(), "Optimizer Auto-Detect", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("MainForm.RunAppsAutoDetectAsync", ex.Message, ex.StackTrace);
+                txtDownloadStatus.Text = "Auto-Detect error: " + ex.Message;
+            }
+            finally
+            {
+                _appsAutoDetecting = false;
+                if (_appsAutoDetectBtn != null)
+                {
+                    _appsAutoDetectBtn.Enabled = true;
+                    _appsAutoDetectBtn.Text = T("appsAutoDetect", "Auto-Detect Needed");
+                }
+                LayoutAppsTab();
+            }
         }
 
         void OnAppsFeedPopulated()
@@ -212,7 +386,14 @@ namespace Optimizer {
             _appsSelected.Text = selected > 0
                 ? string.Format(T("appsSelectedCount", "{0} selected"), selected)
                 : T("appsNoneSelected", "No apps selected");
-            _appsClear.Visible = selected > 0;
+            _appsClear.Visible = selected > 0 || _appsFilterNeededOnly;
+            if (_appsOnlyNeeded != null)
+            {
+                _appsOnlyNeeded.Visible = _appsAutoDetectedTags.Count > 0;
+                _appsOnlyNeeded.Text = _appsFilterNeededOnly
+                    ? T("appsShowAll", "Show all apps")
+                    : string.Format(CultureInfo.InvariantCulture, T("appsShowNeededOnly", "Needed only ({0})"), _appsAutoDetectedTags.Count);
+            }
 
             for (int i = 0; i < 4; i++)
             {
@@ -244,9 +425,15 @@ namespace Optimizer {
                 int y = margin;
 
                 int rb = ButtonWidth(btnGetFeed, Draw.SI(110));
+                int adb = _appsAutoDetectBtn != null ? ButtonWidth(_appsAutoDetectBtn, Draw.SI(150)) : 0;
+                int rightBtnsW = rb + (adb > 0 ? adb + Draw.SI(8) : 0);
                 Size ts = appsTitle.GetPreferredSize(Size.Empty);
-                Place(appsTitle, margin - Draw.SI(4), y + (bh - ts.Height) / 2, Math.Min(ts.Width, innerW - rb - gap), ts.Height);
+                Place(appsTitle, margin - Draw.SI(4), y + (bh - ts.Height) / 2, Math.Max(Draw.SI(80), Math.Min(ts.Width, innerW - rightBtnsW - gap)), ts.Height);
                 Place(btnGetFeed, area.Width - margin - rb, y, rb, bh);
+                if (_appsAutoDetectBtn != null)
+                {
+                    Place(_appsAutoDetectBtn, area.Width - margin - rb - Draw.SI(8) - adb, y, adb, bh);
+                }
                 y += bh + Draw.SI(10);
 
                 int sh = _appsSearch.PreferredHeight;
@@ -258,6 +445,12 @@ namespace Optimizer {
                     Size cs = _appsClear.GetPreferredSize(Size.Empty);
                     Place(_appsClear, right - cs.Width, y + (bh - cs.Height) / 2, cs.Width, cs.Height);
                     right -= cs.Width + Draw.SI(14);
+                }
+                if (_appsOnlyNeeded != null && _appsOnlyNeeded.Visible)
+                {
+                    Size ns = _appsOnlyNeeded.GetPreferredSize(Size.Empty);
+                    Place(_appsOnlyNeeded, right - ns.Width, y + (bh - ns.Height) / 2, ns.Width, ns.Height);
+                    right -= ns.Width + Draw.SI(14);
                 }
                 int lw = Math.Max(0, Math.Min(TextWidth(_appsSelected) + Draw.SI(4), right - margin - sw - gap));
                 Place(_appsSelected, right - lw, y + (bh - Draw.SI(20)) / 2, lw, Draw.SI(20));

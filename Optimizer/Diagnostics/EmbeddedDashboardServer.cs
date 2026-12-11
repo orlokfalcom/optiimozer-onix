@@ -139,12 +139,14 @@ namespace Optimizer {
 
         async Task AcceptLoopAsync(CancellationToken ct)
         {
-            while (!ct.IsCancellationRequested && _listener != null)
+            while (!ct.IsCancellationRequested)
             {
+                TcpListener listener = _listener;
+                if (listener == null) break;
                 TcpClient client = null;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                    client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
                 }
                 catch
                 {
@@ -160,6 +162,14 @@ namespace Optimizer {
         bool CheckRateLimit(string clientIp)
         {
             long now = Environment.TickCount & 0x7FFFFFFF;
+            if (_rateBuckets.Count > 512)
+            {
+                foreach (KeyValuePair<string, RateBucket> kv in _rateBuckets)
+                {
+                    long age = now - kv.Value.WindowStartMs;
+                    if (age < 0 || age >= RateLimitWindowMs) _rateBuckets.TryRemove(kv.Key, out _);
+                }
+            }
             RateBucket bucket = _rateBuckets.GetOrAdd(clientIp ?? "unknown", _ => new RateBucket { WindowStartMs = now, Count = 0 });
             lock (bucket)
             {
@@ -189,10 +199,24 @@ namespace Optimizer {
                     using (NetworkStream stream = client.GetStream())
                     {
                         byte[] buf = new byte[8192];
-                        int n = await stream.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false);
-                        if (n <= 0) return;
-
-                        string raw = Encoding.ASCII.GetString(buf, 0, n);
+                        int totalRead = 0;
+                        string raw = string.Empty;
+                        using (CancellationTokenSource readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                        {
+                            readCts.CancelAfter(5000);
+                            using (readCts.Token.Register(() => { try { client.Close(); } catch { } }))
+                            {
+                                while (totalRead < buf.Length)
+                                {
+                                    int n = await stream.ReadAsync(buf, totalRead, buf.Length - totalRead, readCts.Token).ConfigureAwait(false);
+                                    if (n <= 0) break;
+                                    totalRead += n;
+                                    raw = Encoding.ASCII.GetString(buf, 0, totalRead);
+                                    if (raw.IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0 || raw.IndexOf("\n\n", StringComparison.Ordinal) >= 0) break;
+                                }
+                            }
+                        }
+                        if (totalRead <= 0) return;
                         string[] lines = raw.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
                         if (lines.Length == 0) return;
 
@@ -274,6 +298,13 @@ namespace Optimizer {
                             return;
                         }
 
+                        if (method == "GET" && path == "/api/apps/autodetect")
+                        {
+                            AutoDetectAppsResult ad = OsEssentialsAdvisor.AutoDetectNeededApps();
+                            SendResponse(stream, 200, "OK", "application/json", JsonConvert.SerializeObject(ad, Formatting.Indented));
+                            return;
+                        }
+
                         if (method == "GET" && path.StartsWith("/api/essentials", StringComparison.Ordinal))
                         {
                             string targetOs = "auto";
@@ -282,7 +313,9 @@ namespace Optimizer {
                             {
                                 string tail = path.Substring(osIdx + 3);
                                 int amp = tail.IndexOf('&');
-                                targetOs = amp >= 0 ? tail.Substring(0, amp) : tail;
+                                string rawOs = amp >= 0 ? tail.Substring(0, amp) : tail;
+                                try { targetOs = Uri.UnescapeDataString(rawOs); } catch { targetOs = rawOs; }
+                                if (targetOs.Length > 32) targetOs = targetOs.Substring(0, 32);
                             }
                             OsEssentialsReport ess = OsEssentialsAdvisor.AnalyzeOsFamily(targetOs);
                             SendResponse(stream, 200, "OK", "application/json", OsEssentialsAdvisor.FormatJson(ess));
@@ -331,6 +364,38 @@ namespace Optimizer {
                             updated.WorkerCount = report.WorkerCount;
                             updated.ProbeTimings = report.ProbeTimings;
                             SendResponse(stream, 200, "OK", "application/json", SerializeDiagReport(updated));
+                            return;
+                        }
+
+                        if (path.StartsWith("/api/repair/definitive", StringComparison.Ordinal))
+                        {
+                            if (!ValidateMutatingRequest(stream, method, headers)) return;
+                            bool dry = path.IndexOf("dry=1", StringComparison.OrdinalIgnoreCase) >= 0;
+                            bool fast = path.IndexOf("fast=1", StringComparison.OrdinalIgnoreCase) >= 0;
+                            DefinitiveRepairResult res = await FaultDetectionEngine.DefinitiveRepairAsync(
+                                includeModerate: true, dryRun: dry, fastMode: fast, progress: null, cancellationToken: ct).ConfigureAwait(false);
+                            string json = JsonConvert.SerializeObject(new
+                            {
+                                dryRun = res.DryRun,
+                                beforeScore = res.BeforeScore,
+                                afterScore = res.AfterScore,
+                                scoreDelta = res.ScoreDelta,
+                                repairedCount = res.RepairedCount,
+                                verifiedResolved = res.VerifiedResolvedCount,
+                                remainingFaults = res.RemainingFaultCount,
+                                requiresRestart = res.RequiresRestart,
+                                durationMs = res.TotalDurationMs,
+                                actionLog = res.ActionLog,
+                                healthScore = res.FinalReport != null ? res.FinalReport.HealthScore : res.AfterScore,
+                                platform = res.FinalReport != null ? res.FinalReport.PlatformFamily : PlatformManager.Current.Family.ToString(),
+                                scanDurationMs = res.TotalDurationMs,
+                                criticalCount = res.FinalReport != null ? res.FinalReport.CriticalCount : 0,
+                                warningCount = res.FinalReport != null ? res.FinalReport.WarningCount : 0,
+                                infoCount = res.FinalReport != null ? res.FinalReport.InfoCount : 0,
+                                findings = res.FinalReport != null ? res.FinalReport.Findings.Select(f => new { ruleId = f.RuleId, severity = f.Severity.ToString(), status = f.Status.ToString(), title = f.Title, rootCause = f.RootCause, fixResult = f.FixResultMessage }) : null,
+                                probes = res.FinalReport != null ? res.FinalReport.ProbeTimings.Select(p => new { id = p.ProbeId, name = p.ProbeName, skipped = p.Skipped, skipReason = p.SkipReason, durationMs = p.DurationMs, findings = p.FindingsCount }) : null
+                            });
+                            SendResponse(stream, 200, "OK", "application/json", json);
                             return;
                         }
 
@@ -519,11 +584,12 @@ namespace Optimizer {
             "</div>" +
             "<div class=\"card\">" +
             "<div style=\"margin-bottom:10px\"><input id=\"tok\" type=\"password\" placeholder=\"Auth Token (if --auth enabled)\"></div>" +
-            "<button id=\"b-scan\">Full Scan (36 Probes)</button>" +
+            "<button id=\"b-scan\">Full Scan (42 Probes)</button>" +
             "<button id=\"b-fast\" class=\"sec\">Fast Scan</button>" +
             "<button id=\"b-ess\" class=\"sec\">OS Essentials</button>" +
             "<button id=\"b-dry\" class=\"sec\">Simulate Auto-Fix</button>" +
             "<button id=\"b-fix\">Auto-Fix Safe</button>" +
+            "<button id=\"b-def\">Definitive Full Repair</button>" +
             "<button id=\"b-dns\" class=\"sec\">Flush DNS</button>" +
             "<button id=\"b-rb\" class=\"sec\">Rollback Checkpoints</button>" +
             "<div id=\"status\" style=\"margin-top:8px;color:#a0a0b4\">Ready.</div>" +
@@ -574,6 +640,7 @@ namespace Optimizer {
             "document.getElementById('b-ess').onclick=()=>api('/api/essentials','GET');" +
             "document.getElementById('b-dry').onclick=()=>api('/api/autofix?dry=1','POST');" +
             "document.getElementById('b-fix').onclick=()=>api('/api/autofix','POST');" +
+            "document.getElementById('b-def').onclick=()=>api('/api/repair/definitive','POST');" +
             "document.getElementById('b-dns').onclick=()=>api('/api/dns/flush','POST');" +
             "document.getElementById('b-rb').onclick=()=>api('/api/rollback','GET');" +
             "document.getElementById('b-fscan').onclick=()=>api('/api/fleet/scan','POST',{'X-Optimizer-Nodes':document.getElementById('fnodes').value.trim()});" +

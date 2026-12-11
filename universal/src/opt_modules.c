@@ -463,35 +463,42 @@ static int binary_in_path(const OptPlatformInfo *info, const char *bin)
 {
     const char *path_env;
     char copy[4096], sep_str[2], full[512];
-    char *tok;
+    char *tok, *save = NULL;
     if (!bin || !*bin) return 0;
+    if (info && info->path_sep == ';') {
+        const char *sysroot = getenv("SystemRoot");
+        if (sysroot && *sysroot) {
+            snprintf(full, sizeof(full), "%s\\System32\\%s", sysroot, bin);
+            if (opt_file_exists(full)) return 1;
+        }
+    }
     path_env = getenv("PATH");
     if (!path_env || !*path_env) return 0;
     opt_str_copy(copy, sizeof(copy), path_env);
     sep_str[0] = info ? info->path_sep : ':';
     sep_str[1] = '\0';
-    tok = strtok(copy, sep_str);
+    tok = opt_strtok_r(copy, sep_str, &save);
     while (tok) {
         if (*tok) {
             if (info && info->path_sep == ';') {
+                snprintf(full, sizeof(full), "%s\\%s", tok, bin);
+                if (opt_file_exists(full)) return 1;
                 snprintf(full, sizeof(full), "%s\\%s.exe", tok, bin);
                 if (opt_file_exists(full)) return 1;
                 snprintf(full, sizeof(full), "%s\\%s.cmd", tok, bin);
-                if (opt_file_exists(full)) return 1;
-                snprintf(full, sizeof(full), "%s\\%s", tok, bin);
                 if (opt_file_exists(full)) return 1;
             } else {
                 snprintf(full, sizeof(full), "%s/%s", tok, bin);
                 if (opt_file_exists(full)) return 1;
             }
         }
-        tok = strtok(NULL, sep_str);
+        tok = opt_strtok_r(NULL, sep_str, &save);
     }
     return 0;
 }
 
 static const OptEssentialSpec g_ess_win[] = {
-    { "WIN_VCREDIST", "Microsoft Visual C++ 2015-2022 Redistributable", "Runtimes & Drivers", "Critical", "Prevents missing VCRUNTIME140.dll / MSVCP140.dll crashes in native apps and drivers.", "cmd", "winget install --id Microsoft.VCRedist.2015+.x64 --exact" },
+    { "WIN_VCREDIST", "Microsoft Visual C++ 2015-2022 Redistributable", "Runtimes & Drivers", "Critical", "Prevents missing VCRUNTIME140.dll / MSVCP140.dll crashes in native apps and drivers.", "vcruntime140.dll", "winget install --id Microsoft.VCRedist.2015+.x64 --exact" },
     { "WIN_DOTNET", ".NET Desktop Runtime (8 LTS)", "Runtimes & Drivers", "Critical", "Required by modern Windows desktop apps and utilities.", "dotnet", "winget install --id Microsoft.DotNet.DesktopRuntime.8 --exact" },
     { "WIN_WINGET", "Windows Package Manager (winget)", "Package Management", "Critical", "Automated software installation, updates, and dependency resolution.", "winget", "winget install --id Microsoft.AppInstaller --exact" },
     { "WIN_PWSH", "PowerShell 7 (pwsh)", "System & Maintenance", "Recommended", "Modern fast shell with TLS 1.3 and cross-platform automation.", "pwsh", "winget install --id Microsoft.PowerShell --exact" },
@@ -537,10 +544,15 @@ static const OptEssentialSpec g_ess_bare[] = {
 
 void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, int as_json, OptBuf *out)
 {
+    opt_essentials_format_ex(info, target_os, 0, as_json, out);
+}
+
+void opt_essentials_format_ex(const OptPlatformInfo *info, const char *target_os, int missing_only, int as_json, OptBuf *out)
+{
     const char *fam = (target_os && *target_os && opt_str_icmp(target_os, "auto") != 0) ? target_os : info->family;
     int live = (opt_str_icmp(fam, info->family) == 0);
     const OptEssentialSpec *specs = g_ess_linux;
-    int total = 0, installed = 0, missing_crit = 0, i;
+    int total = 0, installed = 0, missing_crit = 0, emitted = 0, i;
 
     if (opt_str_istr(fam, "win")) specs = g_ess_win;
     else if (opt_str_istr(fam, "mac") || opt_str_istr(fam, "darwin")) specs = g_ess_macos;
@@ -558,11 +570,13 @@ void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, i
         int score = (total > 0 && live) ? (installed * 100 / total) : 100;
         opt_buf_append_str(out, "{\"platform\":"); opt_buf_append_json_str(out, fam);
         opt_buf_append_str(out, ",\"packageManager\":"); opt_buf_append_json_str(out, info->pkg_manager);
-        opt_buf_appendf(out, ",\"liveProbed\":%s,\"totalEssentials\":%d,\"installedCount\":%d,\"missingCount\":%d,\"missingCriticalCount\":%d,\"readinessScore\":%d,\"apps\":[",
-            live ? "true" : "false", total, installed, total - installed, missing_crit, score);
+        opt_buf_appendf(out, ",\"liveProbed\":%s,\"missingOnly\":%s,\"totalEssentials\":%d,\"installedCount\":%d,\"missingCount\":%d,\"missingCriticalCount\":%d,\"readinessScore\":%d,\"apps\":[",
+            live ? "true" : "false", missing_only ? "true" : "false", total, installed, total - installed, missing_crit, score);
         for (i = 0; specs[i].id != NULL; i++) {
             int ok = live ? binary_in_path(info, specs[i].probe_bin) : 0;
-            if (i > 0) opt_buf_append_str(out, ",");
+            if (missing_only && ok) continue;
+            if (emitted > 0) opt_buf_append_str(out, ",");
+            emitted++;
             opt_buf_append_str(out, "{\"id\":"); opt_buf_append_json_str(out, specs[i].id);
             opt_buf_append_str(out, ",\"name\":"); opt_buf_append_json_str(out, specs[i].name);
             opt_buf_append_str(out, ",\"category\":"); opt_buf_append_json_str(out, specs[i].category);
@@ -574,23 +588,25 @@ void opt_essentials_format(const OptPlatformInfo *info, const char *target_os, i
         }
         opt_buf_append_str(out, "]}");
     } else {
-        opt_buf_appendf(out, "# OS Essentials Advisor — %s (pkg: %s, live=%s)\n", fam, info->pkg_manager, live ? "yes" : "profile");
+        opt_buf_appendf(out, "# OS Essentials Advisor — %s (pkg: %s, live=%s%s)\n",
+            fam, info->pkg_manager, live ? "yes" : "profile", missing_only ? ", missing-only" : "");
         opt_buf_appendf(out, "Readiness: %d/%d installed (%d critical missing)\n\n", installed, total, missing_crit);
         for (i = 0; specs[i].id != NULL; i++) {
             int ok = live ? binary_in_path(info, specs[i].probe_bin) : 0;
+            if (missing_only && ok) continue;
             opt_buf_appendf(out, "  [%s] (%s) %s [%s]\n    Why: %s\n    Install: %s\n",
                 ok ? "INSTALLED" : "MISSING", specs[i].priority, specs[i].name, specs[i].category, specs[i].why, specs[i].install_cmd);
         }
     }
 }
 
-int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int as_json)
+int opt_cmd_essentials(const OptPlatformInfo *info, const char *target_os, int missing_only, int as_json)
 {
     char *buf = (char *)malloc(32768);
     OptBuf b;
     if (!buf) return 1;
     opt_buf_init(&b, buf, 32768);
-    opt_essentials_format(info, target_os, as_json, &b);
+    opt_essentials_format_ex(info, target_os, missing_only, as_json, &b);
     puts(b.data);
     free(buf);
     return 0;

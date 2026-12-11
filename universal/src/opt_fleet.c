@@ -152,7 +152,7 @@ static void query_http_node(const char *url, const char *action, const char *aut
         if (is_post) {
             opt_buf_append_str(&rb, "X-Optimizer-Request: 1\r\nContent-Length: 0\r\n");
         }
-        if (auth_token && *auth_token && opt_is_safe_ident(auth_token)) {
+        if (auth_token && *auth_token && opt_is_safe_header_token(auth_token)) {
             opt_buf_appendf(&rb, "Authorization: Bearer %s\r\n", auth_token);
         }
         opt_buf_append_str(&rb, "\r\n");
@@ -289,29 +289,29 @@ int opt_fleet_scan_targets(const char *http_nodes_csv, const char *ssh_nodes_csv
 
     if (http_nodes_csv && *http_nodes_csv) {
         char copy[2048];
-        char *tok;
+        char *tok, *save = NULL;
         opt_str_copy(copy, sizeof(copy), http_nodes_csv);
-        tok = strtok(copy, ",");
+        tok = opt_strtok_r(copy, ",", &save);
         while (tok && report->node_count < OPT_MAX_FLEET_NODES) {
             while (*tok && isspace((unsigned char)*tok)) tok++;
             if (*tok) {
                 query_http_node(tok, action, auth_token, fast_mode, dry_run, &report->nodes[report->node_count++]);
             }
-            tok = strtok(NULL, ",");
+            tok = opt_strtok_r(NULL, ",", &save);
         }
     }
 
     if (ssh_nodes_csv && *ssh_nodes_csv) {
         char copy[2048];
-        char *tok;
+        char *tok, *save = NULL;
         opt_str_copy(copy, sizeof(copy), ssh_nodes_csv);
-        tok = strtok(copy, ",");
+        tok = opt_strtok_r(copy, ",", &save);
         while (tok && report->node_count < OPT_MAX_FLEET_NODES) {
             while (*tok && isspace((unsigned char)*tok)) tok++;
             if (*tok) {
                 query_ssh_node(tok, action, fast_mode, dry_run, &report->nodes[report->node_count++]);
             }
-            tok = strtok(NULL, ",");
+            tok = opt_strtok_r(NULL, ",", &save);
         }
     }
 
